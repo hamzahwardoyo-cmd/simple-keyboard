@@ -24,23 +24,14 @@ public class AiStealthController {
     private final GeminiImeClient geminiClient;
     private final LinearLayout rootContainer, drawer, bottomActionRow;
     private final TextView promptPreview, usageStatusView, outputView;
-    private final Button insertBtn, copyBtn, reverifyBtn, autoToggleBtn;
-    private final Handler autoHandler = new Handler(Looper.getMainLooper());
+    private final Button insertBtn, copyBtn, reverifyBtn;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final StringBuilder typedTriggerBuffer = new StringBuilder();
     private final StringBuilder aiPromptBuffer = new StringBuilder();
     private final StringBuilder aiOutputBuffer = new StringBuilder();
-    private boolean isUnlocked = false, autoMode = false, isRequestRunning = false;
+    private boolean isUnlocked = false, isRequestRunning = false;
     private String lastScannedScreenText = "";
     private long lastShiftTapMs = 0L;
-
-    private final Runnable debouncedAutoScan = () -> {
-        if (!isUnlocked || !autoMode || isRequestRunning || !ScreenReaderService.isConnected()) return;
-        String currentText = cleanCapturedScreenText(ScreenReaderService.captureScreenText());
-        if (!currentText.isEmpty() && !currentText.equals(lastScannedScreenText)) {
-            lastScannedScreenText = currentText;
-            startProgressiveVerifiedSolve(currentText, "[Auto-Scan Aktif]");
-        }
-    };
 
     public AiStealthController(InputMethodService ime, View keyboardView, String backendUrl) {
         this.ime = ime;
@@ -65,7 +56,7 @@ public class AiStealthController {
         topRow.setGravity(Gravity.TOP);
 
         promptPreview = new TextView(ctx);
-        promptPreview.setHint("Ketik prompt/pencarian di sini atau tekan Scan Soal...");
+        promptPreview.setHint("Ketik prompt di sini atau tekan Scan Soal...");
         promptPreview.setTextColor(Color.parseColor("#F8FAFC"));
         promptPreview.setHintTextColor(Color.parseColor("#94A3B8"));
         promptPreview.setBackgroundColor(Color.parseColor("#1E293B"));
@@ -96,12 +87,8 @@ public class AiStealthController {
         actionsRow.setPadding(0, dp(ctx, 5), 0, dp(ctx, 3));
 
         Button scanBtn = makeSmallButton(ctx, "Scan Soal", "#059669");
-        scanBtn.setOnClickListener(v -> scanScreenAndSolve(false));
+        scanBtn.setOnClickListener(v -> scanScreenAndSolve());
         actionsRow.addView(scanBtn);
-
-        autoToggleBtn = makeSmallButton(ctx, "Auto: OFF", "#334155");
-        autoToggleBtn.setOnClickListener(v -> toggleAutoMode());
-        actionsRow.addView(autoToggleBtn);
 
         Button clearBtn = makeSmallButton(ctx, "Clear", "#7F1D1D");
         clearBtn.setOnClickListener(v -> clearStealthPrompt());
@@ -158,13 +145,6 @@ public class AiStealthController {
 
         rootContainer.addView(drawer, new LinearLayout.LayoutParams(-1, -2));
         rootContainer.addView(keyboardView, new LinearLayout.LayoutParams(-1, -2));
-
-        ScreenReaderService.setScreenChangeListener(() -> {
-            if (isUnlocked && autoMode) {
-                autoHandler.removeCallbacks(debouncedAutoScan);
-                autoHandler.postDelayed(debouncedAutoScan, 450);
-            }
-        });
     }
 
     private void clearStealthPrompt() {
@@ -179,14 +159,6 @@ public class AiStealthController {
 
     private void updateUsageBanner() { usageStatusView.setText(geminiClient.getLastUsageStatus()); }
 
-    private void toggleAutoMode() {
-        autoMode = !autoMode;
-        autoToggleBtn.setText(autoMode ? "Auto: ON" : "Auto: OFF");
-        autoToggleBtn.setBackgroundColor(Color.parseColor(autoMode ? "#D97706" : "#334155"));
-        if (autoMode) scanScreenAndSolve(false);
-        else autoHandler.removeCallbacks(debouncedAutoScan);
-    }
-
     public View getRootView() { return rootContainer; }
     public int getDrawerHeight() { return drawer.getVisibility() == View.VISIBLE ? drawer.getHeight() : 0; }
     public boolean isUnlocked() { return isUnlocked; }
@@ -197,17 +169,10 @@ public class AiStealthController {
         drawer.setVisibility(View.VISIBLE);
         keyboardView.setVisibility(View.VISIBLE);
         rootContainer.requestLayout();
-        if (autoMode && ScreenReaderService.isConnected()) {
-            scanScreenAndSolve(true);
-        }
     }
 
     public void hideStealth(boolean wipeBuffers) {
         isUnlocked = false;
-        autoMode = false;
-        autoToggleBtn.setText("Auto: OFF");
-        autoToggleBtn.setBackgroundColor(Color.parseColor("#334155"));
-        autoHandler.removeCallbacks(debouncedAutoScan);
         drawer.setVisibility(View.GONE);
         keyboardView.setVisibility(View.VISIBLE);
         if (wipeBuffers) {
@@ -287,7 +252,7 @@ public class AiStealthController {
             ic.commitText(textToInsert, 1);
             ic.endBatchEdit();
             insertBtn.setText("Tersisip!");
-            autoHandler.postDelayed(() -> insertBtn.setText("Insert Jawaban"), 1200);
+            uiHandler.postDelayed(() -> insertBtn.setText("Insert Jawaban"), 1200);
         } else {
             ClipboardManager cm = (ClipboardManager) ime.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
@@ -303,7 +268,7 @@ public class AiStealthController {
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("AI Answer", aiOutputBuffer.toString()));
             copyBtn.setText("Tersalin!");
-            autoHandler.postDelayed(() -> copyBtn.setText("Copy Jawaban"), 1200);
+            uiHandler.postDelayed(() -> copyBtn.setText("Copy Jawaban"), 1200);
         }
     }
 
@@ -322,9 +287,9 @@ public class AiStealthController {
         return sb.toString().trim();
     }
 
-    private void scanScreenAndSolve(boolean silentIfEmpty) {
+    private void scanScreenAndSolve() {
+        if (isRequestRunning) return;
         if (!ScreenReaderService.isConnected()) {
-            if (silentIfEmpty) return;
             outputView.setVisibility(View.VISIBLE);
             outputView.setText("Aktifkan 'Simple Keyboard Screen Scanner' di Pengaturan > Aksesibilitas HP dulu.");
             try { Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ime.startActivity(i); } catch (Exception ignored) {}
@@ -333,10 +298,8 @@ public class AiStealthController {
 
         String screenText = cleanCapturedScreenText(ScreenReaderService.captureScreenText());
         if (screenText.isEmpty()) {
-            if (!silentIfEmpty) {
-                outputView.setVisibility(View.VISIBLE);
-                outputView.setText("Tidak ada teks/gambar soal yang terbaca di halaman ini.");
-            }
+            outputView.setVisibility(View.VISIBLE);
+            outputView.setText("Tidak ada teks/gambar soal yang terbaca di halaman ini.");
             return;
         }
         lastScannedScreenText = screenText;
@@ -386,19 +349,17 @@ public class AiStealthController {
                 + "- Baca seluruh teks cerita/wacana dan semua soal dari atas sampai bawah halaman dengan teliti.\n"
                 + "- STRUKTUR OUTPUT WAJIB:\n"
                 + "  Bagian 1 (PALING ATAS): Tulis semua JAWABAN FINAL langsung sesuai format soal tanpa kalimat pembuka.\n"
-                + "  Bagian 2 (DI BAWAHNYA): Setelah seluruh jawaban selesai, buat 1 baris kosong lalu tulis judul Penjelasan: dan berikan penjelasan singkat per nomor dengan bahasa Indonesia yang jelas.\n"
-                + "- DILARANG menggunakan tag XML, catatan (Note), kode LaTeX ($...$, \\frac, \\times), atau simbol Markdown (**, ##, backtick).\n"
-                + "- Untuk soal matematika, tulis rumus dengan teks biasa yang rapi (x, /, +, -, =, √, ^).\n"
-                + "- Petakan setiap soal ke salah satu dari 5 format jawaban wajib berikut:\n"
-                + "  1. [PILIHAN GANDA / BENAR-SALAH] -> Format: Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 11. Benar)\n"
-                + "  2. [PILIHAN GANDA KOMPLEKS / KOTAK CENTANG] (jawaban benar bisa 1, 2, atau lebih):\n"
-                + "     FORMAT BERTINGKAT WAJIB:\n"
+                + "  Bagian 2 (DI BAWAHNYA): Setelah seluruh jawaban selesai, buat 1 baris kosong lalu tulis judul Penjelasan: dan berikan penjelasan singkat per nomor.\n"
+                + "- DILARANG memakai LaTeX ($...$, \\frac, \\times) atau Markdown (**, ##, backtick). Tulis rumus matematika dengan teks biasa (x, /, +, -, =, √, ^).\n"
+                + "- Petakan setiap soal ke 1 dari 5 format jawaban wajib berikut:\n"
+                + "  1. [PILIHAN GANDA / BENAR-SALAH] -> Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 11. Benar)\n"
+                + "  2. [PILIHAN GANDA KOMPLEKS / KOTAK CENTANG] -> Format bertingkat:\n"
                 + "     1A\n"
                 + "     -D\n"
-                + "     (jika tanpa huruf opsi: 6. Pernyataan 1 lalu baris bawahnya -Pernyataan 3, tiap opsi tambahan diawali '-' di baris baru)\n"
-                + "  3. [MENJODOHKAN] -> Format pasangan lengkap (contoh: 7. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y)\n"
-                + "  4. [ISIAN SINGKAT] -> Format: Nomor. Jawaban singkat tepat (contoh: 8. 42 atau 8. Soekarno)\n"
-                + "  5. [ESSAY / URAIAN] -> Format: Nomor. Jawaban uraian inti yang padat, jelas, dan langsung menjawab pokok soal\n";
+                + "     (jika tanpa huruf opsi: 6. Pernyataan 1 lalu baris bawahnya -Pernyataan 3)\n"
+                + "  3. [MENJODOHKAN] -> Nomor. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y\n"
+                + "  4. [ISIAN SINGKAT] -> Nomor. Jawaban singkat tepat\n"
+                + "  5. [ESSAY / URAIAN] -> Nomor. Jawaban uraian inti yang padat dan jelas\n";
 
         String fullPrompt = "Jawab SEMUA soal pada halaman berikut dalam Bahasa Indonesia dengan akurasi 100%.\n"
                 + "Letakkan JAWABAN FINAL di bagian paling atas, baru setelah itu tulis Penjelasan: di bawahnya.\n\n"
@@ -472,11 +433,7 @@ public class AiStealthController {
 
     private String cleanAiAnswer(String rawResponse) {
         if (rawResponse == null) return "";
-        String cleaned = GeminiImeClient.cleanReadableOutput(rawResponse)
-                .replaceAll("(?s)<think>.*?</think>", "")
-                .replaceAll("(?s)<analisis>.*?</analisis>", "")
-                .replaceAll("(?i)</?(think|analisis)>", "")
-                .trim();
+        String cleaned = GeminiImeClient.cleanReadableOutput(rawResponse);
         StringBuilder sb = new StringBuilder();
         for (String line : cleaned.split("\\r?\\n")) {
             String t = line.trim();
@@ -505,6 +462,7 @@ public class AiStealthController {
     }
 
     private void runNormalAction(String action) {
+        if (isRequestRunning) return;
         String editorText = readHostEditorText();
         String combinedPrompt = aiPromptBuffer.toString().trim();
 
@@ -512,15 +470,20 @@ public class AiStealthController {
             startProgressiveVerifiedSolve(lastScannedScreenText, "[Scan Layar]");
             return;
         }
+        if (combinedPrompt.isEmpty() && editorText.isEmpty()) {
+            outputView.setVisibility(View.VISIBLE);
+            outputView.setText("Ketik prompt terlebih dahulu.");
+            return;
+        }
 
         aiOutputBuffer.setLength(0);
         isRequestRunning = true;
         outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Thinking...");
+        outputView.setText("Mencari jawaban...");
         bottomActionRow.setVisibility(View.GONE);
         geminiClient.streamAction(combinedPrompt, editorText, action, new GeminiImeClient.StreamCallback() {
             @Override public void onToken(String chunk) {
-                if ("Thinking...".equals(outputView.getText().toString())) outputView.setText("");
+                if ("Mencari jawaban...".equals(outputView.getText().toString())) outputView.setText("");
                 aiOutputBuffer.append(chunk);
                 outputView.setText(aiOutputBuffer.toString());
             }
