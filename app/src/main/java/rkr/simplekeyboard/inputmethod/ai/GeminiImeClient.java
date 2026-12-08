@@ -549,4 +549,95 @@ public class GeminiImeClient {
                     return new AttemptResult(null, "Parts kosong");
                 }
                 StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < parts
+                for (int i = 0; i < parts.length(); i++) {
+                    JSONObject p = parts.optJSONObject(i);
+                    if (p != null && !p.optBoolean("thought", false)) {
+                        String txt = p.optString("text", "");
+                        if (!"null".equalsIgnoreCase(txt.trim())) {
+                            sb.append(txt);
+                        }
+                    }
+                }
+                String extracted = sb.toString().trim();
+                return isValidResponse(extracted)
+                        ? new AttemptResult(extracted, "")
+                        : new AttemptResult(null, "Teks kosong");
+            } else {
+                JSONArray choices = obj.optJSONArray("choices");
+                if (choices == null || choices.length() == 0) {
+                    return new AttemptResult(null, "Choices kosong");
+                }
+                JSONObject msgObj = choices.optJSONObject(0).optJSONObject("message");
+                if (msgObj == null) {
+                    return new AttemptResult(null, "Message kosong");
+                }
+                String content = msgObj.isNull("content") ? "" : msgObj.optString("content", "").trim();
+                return isValidResponse(content)
+                        ? new AttemptResult(content, "")
+                        : new AttemptResult(null, "Content null");
+            }
+        } catch (Exception e) {
+            return new AttemptResult(null, e.getClass().getSimpleName());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String extractShortApiError(String errJson, int httpCode) {
+        try {
+            JSONObject root = new JSONObject(errJson);
+            JSONObject err = root.optJSONObject("error");
+            if (err != null) {
+                String msg = err.optString("message", "");
+                if (!msg.isEmpty()) {
+                    return "HTTP " + httpCode + " (" + (msg.length() > 65 ? msg.substring(0, 65) : msg) + ")";
+                }
+            }
+        } catch (Exception ignored) {}
+        return "HTTP " + httpCode;
+    }
+
+    private String buildSystemInstruction(String action) {
+        String base = "You are a helpful AI assistant inside a mobile keyboard.";
+        switch (action) {
+            case "grammar": return base + " Fix spelling and grammar. Output ONLY the corrected text.";
+            case "formal": return base + " Rewrite in a formal tone. Output ONLY the rewritten text.";
+            case "casual": return base + " Rewrite in a casual tone. Output ONLY the casual text.";
+            case "translate_en": return base + " Translate into English. Output ONLY the translation.";
+            case "reply": return base + " Draft a short reply. Output ONLY the reply.";
+            default: return base + " Jawab singkat, cepat, dan akurat dalam Bahasa Indonesia. "
+                    + "Tulis JAWABAN INTI di baris paling atas, baru setelah 1 baris kosong tulis Penjelasan: singkat di bawahnya. "
+                    + "DILARANG memakai LaTeX ($...$, \\frac, \\times) atau Markdown (**, ##, backtick). Gunakan simbol teks biasa (+, -, ×, ÷, /, =, √, ^).";
+        }
+    }
+
+    private String buildUserMessage(String action, String prompt, String editorText) {
+        boolean hasEditor = editorText != null && !editorText.trim().isEmpty();
+        boolean hasPrompt = prompt != null && !prompt.trim().isEmpty();
+        if ("ask".equals(action)) {
+            if (hasEditor && hasPrompt) return "App text:\n" + editorText + "\n\nRequest: " + prompt;
+            return hasPrompt ? prompt : (hasEditor ? editorText : "");
+        }
+        return hasEditor ? editorText : (hasPrompt ? prompt : "");
+    }
+
+    private String safeTrim(String val) {
+        return val == null ? "" : val.trim();
+    }
+
+    private String readStream(InputStream is) {
+        if (is == null) return "";
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String l;
+            while ((l = br.readLine()) != null) sb.append(l);
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void postError(StreamCallback cb, String msg) {
+        mainHandler.post(() -> cb.onError(msg));
+    }
+}
