@@ -22,6 +22,8 @@ android {
         buildConfigField "String", "CF_ACCOUNT_ID", "\"${System.getenv('CF_ACCOUNT_ID') ?: ''}\""
         buildConfigField "String", "CF_API_TOKEN", "\"${System.getenv('CF_API_TOKEN') ?: ''}\""
         buildConfigField "String", "OPENROUTER_API_KEY", "\"${System.getenv('OPENROUTER_API_KEY') ?: ''}\""
+        buildConfigField "String", "MISTRAL_API_KEY", "\"${System.getenv('MISTRAL_API_KEY') ?: ''}\""
+        buildConfigField "String", "GH_MODELS_API_KEY", "\"${System.getenv('GH_MODELS_API_KEY') ?: ''}\""
     }
 
     buildTypes {
@@ -37,5 +39,4 @@ android {
     }
 }
 
-dependencies {
-}
+dependencies {}
