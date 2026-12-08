@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 import rkr.simplekeyboard.inputmethod.BuildConfig;
 
 public class GeminiImeClient {
+
     private static class ProviderTarget {
         final String name;
         final String endpoint;
@@ -31,7 +32,8 @@ public class GeminiImeClient {
         final boolean isNativeGemini;
         final String thinkingLevel;
 
-        ProviderTarget(String name, String endpoint, String apiKey, String model, boolean isFastTier, boolean isNativeGemini, String thinkingLevel) {
+        ProviderTarget(String name, String endpoint, String apiKey, String model,
+                       boolean isFastTier, boolean isNativeGemini, String thinkingLevel) {
             this.name = name;
             this.endpoint = endpoint;
             this.apiKey = apiKey;
@@ -114,18 +116,19 @@ public class GeminiImeClient {
 
     private List<ProviderTarget> buildTargets(boolean prioritizeFastPrompt) {
         List<ProviderTarget> targets = new ArrayList<>();
-
         String geminiKey = safeTrim(BuildConfig.GEMINI_API_KEY);
         String groqKey = safeTrim(BuildConfig.GROQ_API_KEY);
         String cfAccountId = safeTrim(BuildConfig.CF_ACCOUNT_ID);
         String cfToken = safeTrim(BuildConfig.CF_API_TOKEN);
         String openrouterKey = safeTrim(BuildConfig.OPENROUTER_API_KEY);
+        String mistralKey = safeTrim(BuildConfig.MISTRAL_API_KEY);
+        String githubKey = safeTrim(BuildConfig.GH_MODELS_API_KEY);
+
         String cfUrl = (!cfAccountId.isEmpty() && !cfToken.isEmpty())
                 ? "https://api.cloudflare.com/client/v4/accounts/" + cfAccountId + "/ai/v1/chat/completions"
                 : "";
 
         if (prioritizeFastPrompt) {
-            // Untuk prompt cepat (Send / aksi teks): Groq & Flash-Lite duluan (< 1.5 detik)
             if (!groqKey.isEmpty()) {
                 targets.add(new ProviderTarget(
                         "Groq Llama-4",
@@ -163,13 +166,34 @@ public class GeminiImeClient {
                         "https://api.groq.com/openai/v1/chat/completions",
                         groqKey,
                         "openai/gpt-oss-120b",
+                        true,
+                        false,
+                        ""
+                ));
+            }
+            if (!mistralKey.isEmpty()) {
+                targets.add(new ProviderTarget(
+                        "Mistral 8B",
+                        "https://api.mistral.ai/v1/chat/completions",
+                        mistralKey,
+                        "ministral-8b-latest",
+                        true,
+                        false,
+                        ""
+                ));
+            }
+            if (!githubKey.isEmpty()) {
+                targets.add(new ProviderTarget(
+                        "GitHub GPT-4.1 Mini",
+                        "https://models.github.ai/inference/chat/completions",
+                        githubKey,
+                        "openai/gpt-4.1-mini",
                         true,
                         false,
                         ""
                 ));
             }
         } else {
-            // Untuk Scan Soal: Gemini 3 Flash LOW thinking duluan -> Gemini Lite -> Groq
             if (!geminiKey.isEmpty()) {
                 targets.add(new ProviderTarget(
                         "Gemini 3 Flash",
@@ -210,9 +234,30 @@ public class GeminiImeClient {
                         ""
                 ));
             }
+            if (!githubKey.isEmpty()) {
+                targets.add(new ProviderTarget(
+                        "GitHub GPT-4.1 Mini",
+                        "https://models.github.ai/inference/chat/completions",
+                        githubKey,
+                        "openai/gpt-4.1-mini",
+                        false,
+                        false,
+                        ""
+                ));
+            }
+            if (!mistralKey.isEmpty()) {
+                targets.add(new ProviderTarget(
+                        "Mistral Small",
+                        "https://api.mistral.ai/v1/chat/completions",
+                        mistralKey,
+                        "mistral-small-latest",
+                        false,
+                        false,
+                        ""
+                ));
+            }
         }
 
-        // Fallback Cloudflare Workers AI
         if (!cfUrl.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Cloudflare 70B",
@@ -234,7 +279,6 @@ public class GeminiImeClient {
             ));
         }
 
-        // Fallback OpenRouter Free
         if (!openrouterKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "OpenRouter Auto",
@@ -256,7 +300,54 @@ public class GeminiImeClient {
             ));
         }
 
-        // Fallback terakhir Groq 8B (paling ringan)
+        if (prioritizeFastPrompt) {
+            if (!mistralKey.isEmpty()) {
+                targets.add(new ProviderTarget(
+                        "Mistral Small",
+                        "https://api.mistral.ai/v1/chat/completions",
+                        mistralKey,
+                        "mistral-small-latest",
+                        false,
+                        false,
+                        ""
+                ));
+            }
+            if (!githubKey.isEmpty()) {
+                targets.add(new ProviderTarget(
+                        "GitHub GPT-4o Mini",
+                        "https://models.github.ai/inference/chat/completions",
+                        githubKey,
+                        "openai/gpt-4o-mini",
+                        true,
+                        false,
+                        ""
+                ));
+            }
+        } else {
+            if (!githubKey.isEmpty()) {
+                targets.add(new ProviderTarget(
+                        "GitHub GPT-4o Mini",
+                        "https://models.github.ai/inference/chat/completions",
+                        githubKey,
+                        "openai/gpt-4o-mini",
+                        true,
+                        false,
+                        ""
+                ));
+            }
+            if (!mistralKey.isEmpty()) {
+                targets.add(new ProviderTarget(
+                        "Mistral 8B",
+                        "https://api.mistral.ai/v1/chat/completions",
+                        mistralKey,
+                        "ministral-8b-latest",
+                        true,
+                        false,
+                        ""
+                ));
+            }
+        }
+
         if (!groqKey.isEmpty()) {
             targets.add(new ProviderTarget(
                     "Groq 8B",
@@ -312,7 +403,6 @@ public class GeminiImeClient {
 
             double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
             lastUsageStatus = String.format(Locale.US, "%.1fdtk | %s", elapsedSec, usedName);
-
             final String outputToReturn = finalAnswer;
             mainHandler.post(() -> callback.onComplete(outputToReturn));
         });
@@ -353,7 +443,6 @@ public class GeminiImeClient {
 
             double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
             lastUsageStatus = String.format(Locale.US, "%.1fdtk | %s", elapsedSec, usedTarget.name);
-
             final String finalOut = cleanReadableOutput(success.text);
             mainHandler.post(() -> {
                 callback.onToken(finalOut);
@@ -405,7 +494,6 @@ public class GeminiImeClient {
                 JSONArray messages = new JSONArray();
                 messages.put(new JSONObject().put("role", "system").put("content", systemText));
                 messages.put(new JSONObject().put("role", "user").put("content", userText));
-
                 body.put("model", target.model);
                 body.put("messages", messages);
                 body.put("temperature", 0.0);
@@ -428,6 +516,9 @@ public class GeminiImeClient {
                 if (target.endpoint.contains("openrouter.ai")) {
                     conn.setRequestProperty("HTTP-Referer", "https://github.com/hamzahwardoyo-cmd/simple-keyboard");
                     conn.setRequestProperty("X-Title", "Simple Keyboard AI");
+                } else if (target.endpoint.contains("models.github.ai")) {
+                    conn.setRequestProperty("Accept", "application/vnd.github+json");
+                    conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
                 }
             }
 
@@ -458,89 +549,4 @@ public class GeminiImeClient {
                     return new AttemptResult(null, "Parts kosong");
                 }
                 StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < parts.length(); i++) {
-                    JSONObject p = parts.optJSONObject(i);
-                    if (p != null && !p.optBoolean("thought", false)) {
-                        String txt = p.optString("text", "");
-                        if (!"null".equalsIgnoreCase(txt.trim())) {
-                            sb.append(txt);
-                        }
-                    }
-                }
-                String extracted = sb.toString().trim();
-                return isValidResponse(extracted)
-                        ? new AttemptResult(extracted, "")
-                        : new AttemptResult(null, "Teks kosong");
-            } else {
-                JSONArray choices = obj.optJSONArray("choices");
-                if (choices == null || choices.length() == 0) {
-                    return new AttemptResult(null, "Choices kosong");
-                }
-                JSONObject msgObj = choices.optJSONObject(0).optJSONObject("message");
-                if (msgObj == null) {
-                    return new AttemptResult(null, "Message kosong");
-                }
-                String content = msgObj.isNull("content") ? "" : msgObj.optString("content", "").trim();
-                return isValidResponse(content)
-                        ? new AttemptResult(content, "")
-                        : new AttemptResult(null, "Content null");
-            }
-        } catch (Exception e) {
-            return new AttemptResult(null, e.getClass().getSimpleName());
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    private String extractShortApiError(String errJson, int httpCode) {
-        try {
-            JSONObject root = new JSONObject(errJson);
-            JSONObject err = root.optJSONObject("error");
-            if (err != null) {
-                String msg = err.optString("message", "");
-                if (!msg.isEmpty()) {
-                    return "HTTP " + httpCode + " (" + (msg.length() > 65 ? msg.substring(0, 65) : msg) + ")";
-                }
-            }
-        } catch (Exception ignored) {}
-        return "HTTP " + httpCode;
-    }
-
-    private String buildSystemInstruction(String action) {
-        String base = "You are a helpful AI assistant inside a mobile keyboard.";
-        switch (action) {
-            case "grammar": return base + " Fix spelling and grammar. Output ONLY the corrected text.";
-            case "formal": return base + " Rewrite in a formal tone. Output ONLY the rewritten text.";
-            case "casual": return base + " Rewrite in a casual tone. Output ONLY the casual text.";
-            case "translate_en": return base + " Translate into English. Output ONLY the translation.";
-            case "reply": return base + " Draft a short reply. Output ONLY the reply.";
-            default: return base + " Jawab singkat, cepat, dan akurat dalam Bahasa Indonesia. "
-                    + "Tulis JAWABAN INTI di baris paling atas, baru setelah 1 baris kosong tulis Penjelasan: singkat di bawahnya. "
-                    + "DILARANG memakai LaTeX ($...$, \\frac, \\times) atau Markdown (**, ##, backtick). Gunakan simbol teks biasa (+, -, ×, ÷, /, =, √, ^).";
-        }
-    }
-
-    private String buildUserMessage(String action, String prompt, String editorText) {
-        boolean hasEditor = editorText != null && !editorText.trim().isEmpty();
-        boolean hasPrompt = prompt != null && !prompt.trim().isEmpty();
-        if ("ask".equals(action)) {
-            if (hasEditor && hasPrompt) return "App text:\n" + editorText + "\n\nRequest: " + prompt;
-            return hasPrompt ? prompt : (hasEditor ? editorText : "");
-        }
-        return hasEditor ? editorText : (hasPrompt ? prompt : "");
-    }
-
-    private String safeTrim(String val) { return val == null ? "" : val.trim(); }
-
-    private String readStream(InputStream is) {
-        if (is == null) return "";
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-            StringBuilder sb = new StringBuilder();
-            String l;
-            while ((l = br.readLine()) != null) sb.append(l);
-            return sb.toString();
-        } catch (Exception e) { return ""; }
-    }
-
-    private void postError(StreamCallback cb, String msg) { mainHandler.post(() -> cb.onError(msg)); }
-}
+                for (int i = 0; i < parts
