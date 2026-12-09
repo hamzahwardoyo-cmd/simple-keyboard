@@ -13,30 +13,41 @@ import android.widget.*;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class AiStealthController {
     private static final String SECRET_TRIGGER = "..kodder";
     private static final Pattern TAG_NUM_PATTERN = Pattern.compile("\\[SOAL NOMOR (\\d{1,3})\\]");
+
     private final InputMethodService ime;
     private final View keyboardView;
     private final GeminiImeClient geminiClient;
+    private final AiHistoryStore historyStore;
     private final LinearLayout rootContainer, drawer, bottomActionRow;
-    private final TextView promptPreview, usageStatusView, outputView;
-    private final Button insertBtn, copyBtn, reverifyBtn;
+    private final LinearLayout historyPanel, historyListContainer;
+    private final TextView promptPreview, usageStatusView, outputView, historySearchPreview, threadStatusView;
+    private final Button insertBtn, copyBtn, reverifyBtn, historyToggleBtn, historySearchBtn, wipeHistoryBtn;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
     private final StringBuilder typedTriggerBuffer = new StringBuilder();
     private final StringBuilder aiPromptBuffer = new StringBuilder();
     private final StringBuilder aiOutputBuffer = new StringBuilder();
+    private final StringBuilder historySearchBuffer = new StringBuilder();
+    private final List<GeminiImeClient.ChatTurn> activeTurns = new ArrayList<>();
+
     private boolean isUnlocked = false, isRequestRunning = false;
+    private boolean isHistoryOpen = false, isHistorySearchMode = false, wipeConfirmArmed = false;
     private String lastScannedScreenText = "";
+    private String activeThreadId = null;
     private long lastShiftTapMs = 0L;
 
     public AiStealthController(InputMethodService ime, View keyboardView, String backendUrl) {
         this.ime = ime;
         this.keyboardView = keyboardView;
         this.geminiClient = new GeminiImeClient(backendUrl);
+        this.historyStore = new AiHistoryStore(ime);
         Context ctx = ime;
 
         rootContainer = new LinearLayout(ctx);
@@ -90,6 +101,14 @@ public class AiStealthController {
         scanBtn.setOnClickListener(v -> scanScreenAndSolve());
         actionsRow.addView(scanBtn);
 
+        historyToggleBtn = makeSmallButton(ctx, "Histori", "#0F766E");
+        historyToggleBtn.setOnClickListener(v -> toggleHistoryPanel());
+        actionsRow.addView(historyToggleBtn);
+
+        Button newChatBtn = makeSmallButton(ctx, "Chat Baru", "#475569");
+        newChatBtn.setOnClickListener(v -> startNewConversation());
+        actionsRow.addView(newChatBtn);
+
         Button clearBtn = makeSmallButton(ctx, "Clear", "#7F1D1D");
         clearBtn.setOnClickListener(v -> clearStealthPrompt());
         actionsRow.addView(clearBtn);
@@ -106,12 +125,77 @@ public class AiStealthController {
         scroll.addView(actionsRow);
         drawer.addView(scroll);
 
+        // Separate, auto-hidden manual history panel
+        historyPanel = new LinearLayout(ctx);
+        historyPanel.setOrientation(LinearLayout.VERTICAL);
+        historyPanel.setBackgroundColor(Color.parseColor("#0F172A"));
+        int hPad = dp(ctx, 6);
+        historyPanel.setPadding(hPad, hPad, hPad, hPad);
+        historyPanel.setVisibility(View.GONE);
+
+        LinearLayout searchBarRow = new LinearLayout(ctx);
+        searchBarRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchBarRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        historySearchPreview = new TextView(ctx);
+        historySearchPreview.setHint("Cari manual di histori (tekan Cari lalu ketik)...");
+        historySearchPreview.setTextColor(Color.parseColor("#F8FAFC"));
+        historySearchPreview.setHintTextColor(Color.parseColor("#94A3B8"));
+        historySearchPreview.setBackgroundColor(Color.parseColor("#1E293B"));
+        historySearchPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        historySearchPreview.setSingleLine(true);
+        historySearchPreview.setPadding(inPad, inPad, inPad, inPad);
+        historySearchPreview.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+        historySearchPreview.setOnClickListener(v -> setHistorySearchMode(true));
+
+        historySearchBtn = makeSmallButton(ctx, "Cari", "#2563EB");
+        historySearchBtn.setOnClickListener(v -> setHistorySearchMode(!isHistorySearchMode));
+
+        Button resetSearchBtn = makeSmallButton(ctx, "Reset", "#475569");
+        resetSearchBtn.setOnClickListener(v -> {
+            historySearchBuffer.setLength(0);
+            setHistorySearchMode(false);
+            refreshHistoryList();
+        });
+
+        wipeHistoryBtn = makeSmallButton(ctx, "Hapus Semua", "#7F1D1D");
+        wipeHistoryBtn.setOnClickListener(v -> handleWipeAllHistory());
+
+        searchBarRow.addView(historySearchPreview);
+        searchBarRow.addView(historySearchBtn);
+        searchBarRow.addView(resetSearchBtn);
+        searchBarRow.addView(wipeHistoryBtn);
+        historyPanel.addView(searchBarRow);
+
+        ScrollView historyScroll = new ScrollView(ctx);
+        LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(-1, dp(ctx, 140));
+        hsLp.topMargin = dp(ctx, 5);
+        historyScroll.setLayoutParams(hsLp);
+
+        historyListContainer = new LinearLayout(ctx);
+        historyListContainer.setOrientation(LinearLayout.VERTICAL);
+        historyScroll.addView(historyListContainer);
+        historyPanel.addView(historyScroll);
+        drawer.addView(historyPanel);
+
+        LinearLayout statusRow = new LinearLayout(ctx);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setPadding(0, dp(ctx, 2), 0, dp(ctx, 2));
+
         usageStatusView = new TextView(ctx);
         usageStatusView.setTextColor(Color.parseColor("#38BDF8"));
         usageStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        usageStatusView.setPadding(0, dp(ctx, 2), 0, dp(ctx, 2));
+        usageStatusView.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
         usageStatusView.setText(geminiClient.getLastUsageStatus());
-        drawer.addView(usageStatusView);
+
+        threadStatusView = new TextView(ctx);
+        threadStatusView.setTextColor(Color.parseColor("#94A3B8"));
+        threadStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        threadStatusView.setText("Thread Baru");
+
+        statusRow.addView(usageStatusView);
+        statusRow.addView(threadStatusView);
+        drawer.addView(statusRow);
 
         outputView = new TextView(ctx);
         outputView.setTextColor(Color.parseColor("#F8FAFC"));
@@ -147,7 +231,18 @@ public class AiStealthController {
         rootContainer.addView(keyboardView, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    private void startNewConversation() {
+        geminiClient.cancelActiveRequest();
+        isRequestRunning = false;
+        activeThreadId = null;
+        activeTurns.clear();
+        clearStealthPrompt();
+        threadStatusView.setText("Thread Baru");
+    }
+
     private void clearStealthPrompt() {
+        geminiClient.cancelActiveRequest();
+        isRequestRunning = false;
         aiPromptBuffer.setLength(0);
         lastScannedScreenText = "";
         aiOutputBuffer.setLength(0);
@@ -157,7 +252,9 @@ public class AiStealthController {
         bottomActionRow.setVisibility(View.GONE);
     }
 
-    private void updateUsageBanner() { usageStatusView.setText(geminiClient.getLastUsageStatus()); }
+    private void updateUsageBanner() {
+        usageStatusView.setText(geminiClient.getLastUsageStatus());
+    }
 
     public View getRootView() { return rootContainer; }
     public int getDrawerHeight() { return drawer.getVisibility() == View.VISIBLE ? drawer.getHeight() : 0; }
@@ -165,6 +262,10 @@ public class AiStealthController {
 
     public void unlock() {
         isUnlocked = true;
+        isHistoryOpen = false;
+        isHistorySearchMode = false;
+        historyPanel.setVisibility(View.GONE);
+        historyToggleBtn.setText("Histori");
         updateUsageBanner();
         drawer.setVisibility(View.VISIBLE);
         keyboardView.setVisibility(View.VISIBLE);
@@ -172,12 +273,168 @@ public class AiStealthController {
     }
 
     public void hideStealth(boolean wipeBuffers) {
+        geminiClient.cancelActiveRequest();
+        isRequestRunning = false;
         isUnlocked = false;
+        isHistoryOpen = false;
+        isHistorySearchMode = false;
+        wipeConfirmArmed = false;
+        historyPanel.setVisibility(View.GONE);
+        historyToggleBtn.setText("Histori");
         drawer.setVisibility(View.GONE);
         keyboardView.setVisibility(View.VISIBLE);
         if (wipeBuffers) {
+            activeThreadId = null;
+            activeTurns.clear();
+            threadStatusView.setText("Thread Baru");
             clearStealthPrompt();
         }
+        rootContainer.requestLayout();
+    }
+
+    private void toggleHistoryPanel() {
+        isHistoryOpen = !isHistoryOpen;
+        if (isHistoryOpen) {
+            historyPanel.setVisibility(View.VISIBLE);
+            historyToggleBtn.setText("Tutup Histori");
+            refreshHistoryList();
+        } else {
+            setHistorySearchMode(false);
+            historyPanel.setVisibility(View.GONE);
+            historyToggleBtn.setText("Histori");
+        }
+        rootContainer.requestLayout();
+    }
+
+    private void setHistorySearchMode(boolean enabled) {
+        isHistorySearchMode = enabled;
+        if (enabled) {
+            historySearchBtn.setText("Ketik...");
+            historySearchBtn.setBackgroundColor(Color.parseColor("#059669"));
+            historySearchPreview.setText(historySearchBuffer.toString());
+        } else {
+            historySearchBtn.setText("Cari");
+            historySearchBtn.setBackgroundColor(Color.parseColor("#2563EB"));
+        }
+    }
+
+    private void handleWipeAllHistory() {
+        if (!wipeConfirmArmed) {
+            wipeConfirmArmed = true;
+            wipeHistoryBtn.setText("Yakin Hapus?");
+            uiHandler.postDelayed(() -> {
+                wipeConfirmArmed = false;
+                wipeHistoryBtn.setText("Hapus Semua");
+            }, 2500);
+            return;
+        }
+        wipeConfirmArmed = false;
+        wipeHistoryBtn.setText("Hapus Semua");
+        historyStore.clearAll();
+        activeThreadId = null;
+        activeTurns.clear();
+        threadStatusView.setText("Thread Baru");
+        refreshHistoryList();
+    }
+
+    private void refreshHistoryList() {
+        Context ctx = ime;
+        historyListContainer.removeAllViews();
+        String query = historySearchBuffer.toString();
+        historySearchPreview.setText(query);
+
+        List<AiHistoryStore.HistoryEntry> entries = historyStore.listEntries(query);
+        if (entries.isEmpty()) {
+            TextView empty = new TextView(ctx);
+            empty.setText(query.trim().isEmpty()
+                    ? "Belum ada histori penelusuran atau percakapan."
+                    : "Tidak ada histori cocok dengan \"" + query.trim() + "\".");
+            empty.setTextColor(Color.parseColor("#94A3B8"));
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            empty.setPadding(dp(ctx, 4), dp(ctx, 8), dp(ctx, 4), dp(ctx, 8));
+            historyListContainer.addView(empty);
+            return;
+        }
+
+        for (AiHistoryStore.HistoryEntry entry : entries) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundColor(Color.parseColor("#1E293B"));
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+            rLp.bottomMargin = dp(ctx, 4);
+            row.setLayoutParams(rLp);
+            int rPad = dp(ctx, 6);
+            row.setPadding(rPad, rPad, rPad, rPad);
+
+            LinearLayout metaCol = new LinearLayout(ctx);
+            metaCol.setOrientation(LinearLayout.VERTICAL);
+            metaCol.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+
+            TextView titleView = new TextView(ctx);
+            titleView.setText(entry.title);
+            titleView.setTextColor(Color.parseColor("#F8FAFC"));
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            titleView.setSingleLine(true);
+
+            TextView subView = new TextView(ctx);
+            String kindLabel = "scan".equals(entry.action) ? "Scan" : entry.action.toUpperCase(Locale.ROOT);
+            subView.setText(kindLabel + " · " + entry.messages.size() + " pesan · " + entry.formattedTime());
+            subView.setTextColor(Color.parseColor("#94A3B8"));
+            subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            subView.setSingleLine(true);
+
+            metaCol.addView(titleView);
+            metaCol.addView(subView);
+
+            Button openBtn = makeSmallButton(ctx, "Buka", "#2563EB");
+            openBtn.setOnClickListener(v -> openHistoryEntry(entry));
+
+            Button delBtn = makeSmallButton(ctx, "×", "#7F1D1D");
+            delBtn.setOnClickListener(v -> {
+                historyStore.deleteEntry(entry.id);
+                if (entry.id.equals(activeThreadId)) {
+                    activeThreadId = null;
+                    activeTurns.clear();
+                    threadStatusView.setText("Thread Baru");
+                }
+                refreshHistoryList();
+            });
+
+            row.addView(metaCol);
+            row.addView(openBtn);
+            row.addView(delBtn);
+            historyListContainer.addView(row);
+        }
+    }
+
+    private void openHistoryEntry(AiHistoryStore.HistoryEntry entry) {
+        activeThreadId = entry.id;
+        activeTurns.clear();
+        for (AiHistoryStore.ChatMessage msg : entry.messages) {
+            activeTurns.add(new GeminiImeClient.ChatTurn(msg.role, msg.text));
+        }
+        lastScannedScreenText = entry.screenContext != null ? entry.screenContext : "";
+
+        StringBuilder display = new StringBuilder();
+        for (int i = 0; i < entry.messages.size(); i++) {
+            AiHistoryStore.ChatMessage m = entry.messages.get(i);
+            if (i > 0) display.append("\n\n");
+            display.append("user".equals(m.role) ? "Anda: " : "AI: ").append(m.text);
+        }
+        aiOutputBuffer.setLength(0);
+        if (!entry.messages.isEmpty()) {
+            aiOutputBuffer.append(entry.messages.get(entry.messages.size() - 1).text);
+        }
+        outputView.setVisibility(View.VISIBLE);
+        outputView.setText(display.toString());
+        bottomActionRow.setVisibility(aiOutputBuffer.length() > 0 ? View.VISIBLE : View.GONE);
+        threadStatusView.setText("Lanjut Thread (" + entry.messages.size() + " pesan)");
+
+        setHistorySearchMode(false);
+        isHistoryOpen = false;
+        historyPanel.setVisibility(View.GONE);
+        historyToggleBtn.setText("Histori");
         rootContainer.requestLayout();
     }
 
@@ -189,6 +446,25 @@ public class AiStealthController {
             return false;
         }
         if (isUnlocked) {
+            if (isHistoryOpen && isHistorySearchMode) {
+                if (codePoint == -5) {
+                    if (historySearchBuffer.length() > 0) {
+                        historySearchBuffer.deleteCharAt(historySearchBuffer.length() - 1);
+                    }
+                    refreshHistoryList();
+                    return true;
+                } else if (codePoint == 10) {
+                    setHistorySearchMode(false);
+                    refreshHistoryList();
+                    return true;
+                } else if (codePoint >= 32) {
+                    historySearchBuffer.append((char) codePoint);
+                    refreshHistoryList();
+                    return true;
+                }
+                return false;
+            }
+
             if (codePoint == -5) {
                 if (aiPromptBuffer.length() > 0) aiPromptBuffer.deleteCharAt(aiPromptBuffer.length() - 1);
                 syncPromptPreview();
@@ -233,6 +509,11 @@ public class AiStealthController {
         if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
             CharSequence pasted = cm.getPrimaryClip().getItemAt(0).coerceToText(ime);
             if (pasted != null && pasted.length() > 0) {
+                if (isHistoryOpen && isHistorySearchMode) {
+                    historySearchBuffer.append(pasted.toString().trim());
+                    refreshHistoryList();
+                    return;
+                }
                 if (aiPromptBuffer.length() > 0) aiPromptBuffer.append('\n');
                 aiPromptBuffer.append(pasted.toString().trim());
                 syncPromptPreview();
@@ -302,15 +583,17 @@ public class AiStealthController {
             outputView.setText("Tidak ada teks/gambar soal yang terbaca di halaman ini.");
             return;
         }
+        activeThreadId = null;
+        activeTurns.clear();
         lastScannedScreenText = screenText;
-        startProgressiveVerifiedSolve(screenText, "[Scan 1 Halaman Penuh]");
+        startProgressiveVerifiedSolve(screenText, "[Scan 1 Halaman Penuh]", false);
     }
 
     private void manuallyReverifyAnswer() {
         if (isRequestRunning) return;
         String contextSource = !lastScannedScreenText.isEmpty() ? lastScannedScreenText : aiPromptBuffer.toString();
         if (contextSource.isEmpty()) return;
-        startProgressiveVerifiedSolve(contextSource, "[Cek Ulang]");
+        startProgressiveVerifiedSolve(contextSource, "[Cek Ulang]", true);
     }
 
     private List<String> extractDetectedQuestionNumbers(String text) {
@@ -323,29 +606,11 @@ public class AiStealthController {
         return nums;
     }
 
-    private void startProgressiveVerifiedSolve(String rawScreenText, String statusLabel) {
-        isRequestRunning = true;
-        aiOutputBuffer.setLength(0);
-        if (aiPromptBuffer.length() == 0) {
-            promptPreview.setHint(statusLabel);
-        }
-
-        String trimmedScreen = rawScreenText.length() > 19000 ? rawScreenText.substring(0, 19000) : rawScreenText;
-        List<String> detectedNums = extractDetectedQuestionNumbers(trimmedScreen);
-
-        outputView.setVisibility(View.VISIBLE);
-        outputView.setText(detectedNums.isEmpty()
-                ? "Memindai 1 halaman penuh..."
-                : "Memindai " + detectedNums.size() + " soal (" + String.join(", ", detectedNums) + ")...");
-        bottomActionRow.setVisibility(View.GONE);
-
+    private String buildExamFormatRules(List<String> detectedNums) {
         String numberLockRule = detectedNums.isEmpty()
                 ? "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal.\n"
                 : "- NOMOR SOAL DI HALAMAN INI: " + String.join(", ", detectedNums) + ". Jawab SEMUA nomor soal tersebut secara berurutan!\n";
-
-        String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan:\n" + aiPromptBuffer.toString() + "\n") : "";
-
-        String formatRules = numberLockRule
+        return numberLockRule
                 + "- Baca seluruh teks cerita/wacana dan semua soal dari atas sampai bawah halaman dengan teliti.\n"
                 + "- STRUKTUR OUTPUT WAJIB:\n"
                 + "  Bagian 1 (PALING ATAS): Tulis semua JAWABAN FINAL langsung sesuai format soal tanpa kalimat pembuka.\n"
@@ -360,13 +625,35 @@ public class AiStealthController {
                 + "  3. [MENJODOHKAN] -> Nomor. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y\n"
                 + "  4. [ISIAN SINGKAT] -> Nomor. Jawaban singkat tepat\n"
                 + "  5. [ESSAY / URAIAN] -> Nomor. Jawaban uraian inti yang padat dan jelas\n";
+    }
 
+    private void startProgressiveVerifiedSolve(String rawScreenText, String statusLabel, boolean isCrossVerify) {
+        isRequestRunning = true;
+        final String previousDraft = aiOutputBuffer.toString();
+        aiOutputBuffer.setLength(0);
+        if (aiPromptBuffer.length() == 0) {
+            promptPreview.setHint(statusLabel);
+        }
+
+        String trimmedScreen = rawScreenText.length() > 19000 ? rawScreenText.substring(0, 19000) : rawScreenText;
+        List<String> detectedNums = extractDetectedQuestionNumbers(trimmedScreen);
+
+        outputView.setVisibility(View.VISIBLE);
+        outputView.setText(isCrossVerify
+                ? "Memeriksa ulang jawaban..."
+                : (detectedNums.isEmpty()
+                    ? "Memindai 1 halaman penuh..."
+                    : "Memindai " + detectedNums.size() + " soal (" + String.join(", ", detectedNums) + ")..."));
+        bottomActionRow.setVisibility(View.GONE);
+
+        String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan:\n" + aiPromptBuffer.toString() + "\n") : "";
+        String formatRules = buildExamFormatRules(detectedNums);
         String fullPrompt = "Jawab SEMUA soal pada halaman berikut dalam Bahasa Indonesia dengan akurasi 100%.\n"
                 + "Letakkan JAWABAN FINAL di bagian paling atas, baru setelah itu tulis Penjelasan: di bawahnya.\n\n"
                 + formatRules + extraNote + "\n"
                 + "Data Halaman Lengkap:\n" + trimmedScreen;
 
-        geminiClient.solveWithProgressiveVerification(fullPrompt, formatRules, new GeminiImeClient.StreamCallback() {
+        GeminiImeClient.StreamCallback cb = new GeminiImeClient.StreamCallback() {
             @Override public void onToken(String chunk) {}
             @Override public void onComplete(String fullText) {
                 isRequestRunning = false;
@@ -380,13 +667,44 @@ public class AiStealthController {
                 }
                 outputView.setText(finalAnswer);
                 bottomActionRow.setVisibility(View.VISIBLE);
+
+                String userSummary = isCrossVerify
+                        ? "[Cek Ulang]"
+                        : (aiPromptBuffer.length() > 0 ? aiPromptBuffer.toString().trim() : "[Scan Soal: " + (detectedNums.isEmpty() ? "1 Halaman" : String.join(", ", detectedNums)) + "]");
+                saveTurnToHistory(isCrossVerify ? "reverify" : "scan", userSummary, trimmedScreen, userSummary, finalAnswer);
             }
             @Override public void onError(String msg) {
                 isRequestRunning = false;
                 updateUsageBanner();
                 outputView.setText("Error: " + msg);
             }
-        });
+        };
+
+        if (isCrossVerify && !previousDraft.isEmpty()) {
+            geminiClient.reverifyAnswer(trimmedScreen, previousDraft, formatRules, cb);
+        } else {
+            geminiClient.solveWithProgressiveVerification(fullPrompt, formatRules, cb);
+        }
+    }
+
+    private void saveTurnToHistory(String action, String searchQuery, String screenContext, String userMsg, String assistantMsg) {
+        AiHistoryStore.HistoryEntry saved = historyStore.saveTurn(
+                activeThreadId,
+                action,
+                searchQuery,
+                screenContext,
+                userMsg,
+                assistantMsg
+        );
+        activeThreadId = saved.id;
+        activeTurns.clear();
+        for (AiHistoryStore.ChatMessage msg : saved.messages) {
+            activeTurns.add(new GeminiImeClient.ChatTurn(msg.role, msg.text));
+        }
+        threadStatusView.setText("Thread (" + saved.messages.size() + " pesan)");
+        if (isHistoryOpen) {
+            refreshHistoryList();
+        }
     }
 
     private String alignAnswerNumbersWithQuestions(String answerText, List<String> expectedNums) {
@@ -466,8 +784,8 @@ public class AiStealthController {
         String editorText = readHostEditorText();
         String combinedPrompt = aiPromptBuffer.toString().trim();
 
-        if ("ask".equals(action) && combinedPrompt.isEmpty() && !lastScannedScreenText.isEmpty()) {
-            startProgressiveVerifiedSolve(lastScannedScreenText, "[Scan Layar]");
+        if ("ask".equals(action) && combinedPrompt.isEmpty() && !lastScannedScreenText.isEmpty() && activeTurns.isEmpty()) {
+            startProgressiveVerifiedSolve(lastScannedScreenText, "[Scan Layar]", false);
             return;
         }
         if (combinedPrompt.isEmpty() && editorText.isEmpty()) {
@@ -481,7 +799,9 @@ public class AiStealthController {
         outputView.setVisibility(View.VISIBLE);
         outputView.setText("Mencari jawaban...");
         bottomActionRow.setVisibility(View.GONE);
-        geminiClient.streamAction(combinedPrompt, editorText, action, new GeminiImeClient.StreamCallback() {
+
+        final String userLabel = !combinedPrompt.isEmpty() ? combinedPrompt : editorText;
+        geminiClient.streamConversation(activeTurns, lastScannedScreenText, combinedPrompt, editorText, action, new GeminiImeClient.StreamCallback() {
             @Override public void onToken(String chunk) {
                 if ("Mencari jawaban...".equals(outputView.getText().toString())) outputView.setText("");
                 aiOutputBuffer.append(chunk);
@@ -490,7 +810,16 @@ public class AiStealthController {
             @Override public void onComplete(String fullText) {
                 isRequestRunning = false;
                 updateUsageBanner();
-                bottomActionRow.setVisibility(fullText.isEmpty() ? View.GONE : View.VISIBLE);
+                String finalOut = GeminiImeClient.cleanReadableOutput(fullText);
+                aiOutputBuffer.setLength(0);
+                aiOutputBuffer.append(finalOut);
+                outputView.setText(finalOut);
+                bottomActionRow.setVisibility(finalOut.isEmpty() ? View.GONE : View.VISIBLE);
+                if (!finalOut.isEmpty()) {
+                    aiPromptBuffer.setLength(0);
+                    syncPromptPreview();
+                    saveTurnToHistory(action, userLabel, lastScannedScreenText, userLabel, finalOut);
+                }
             }
             @Override public void onError(String msg) {
                 isRequestRunning = false;
