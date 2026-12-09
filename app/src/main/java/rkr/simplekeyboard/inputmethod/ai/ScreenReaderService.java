@@ -110,6 +110,11 @@ public class ScreenReaderService extends AccessibilityService {
             String lower = line.toLowerCase(java.util.Locale.ROOT);
             boolean isStructured = line.startsWith("[SOAL NOMOR ")
                     || line.startsWith("[TIPE:")
+                    || line.startsWith("[OPSI]")
+                    || lower.equals("benar")
+                    || lower.equals("salah")
+                    || lower.equals("true")
+                    || lower.equals("false")
                     || line.matches("^[A-Ea-e][.)]\\s+.*")
                     || line.matches("^\\d{1,3}[.):\\-]\\s+.*");
             if (!isStructured) {
@@ -138,6 +143,12 @@ public class ScreenReaderService extends AccessibilityService {
         }
         if (clsLower.contains("radiobutton") || roleDesc.contains("radio button") || roleDesc.contains("tombol radio")) {
             return "[TIPE: BULAT / PG-BENAR-SALAH]";
+        }
+        if (clsLower.contains("spinner") || clsLower.contains("autocompletetextview")
+                || clsLower.contains("gridview") || clsLower.contains("tablelayout")
+                || roleDesc.contains("drop down") || roleDesc.contains("dropdown")
+                || roleDesc.contains("combobox") || roleDesc.contains("daftar pilihan")) {
+            return "[TIPE: MENJODOHKAN / DROPDOWN]";
         }
         if (node.isEditable() || clsLower.contains("edittext")) {
             if (node.isMultiLine()) {
@@ -168,13 +179,20 @@ public class ScreenReaderService extends AccessibilityService {
         String tooltipStr = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.getTooltipText() != null)
                 ? node.getTooltipText().toString().trim() : "";
 
-        if (!textStr.isEmpty() && !isNoiseUiText(textStr)) {
-            appendFormattedLine(out, textStr, lastTypeTag, state);
-        }
         if (!uiTypeTag.isEmpty() && !uiTypeTag.equals(lastTypeTag[0])) {
             lastTypeTag[0] = uiTypeTag;
             out.add(uiTypeTag);
             state[1] += uiTypeTag.length();
+        }
+        boolean isSelectableOption = "[TIPE: BULAT / PG-BENAR-SALAH]".equals(uiTypeTag)
+                || "[TIPE: KOTAK CENTANG / PGK]".equals(uiTypeTag);
+        if (!textStr.isEmpty() && !isNoiseUiText(textStr)) {
+            String candidate = isSelectableOption
+                    && !textStr.matches("^[A-Fa-f][.)]\\s+.*")
+                    && !QUESTION_NUM_PATTERN.matcher(textStr).matches()
+                    ? "[OPSI] " + textStr
+                    : textStr;
+            appendFormattedLine(out, candidate, lastTypeTag, state);
         }
         if (!descStr.isEmpty() && !descStr.equals(textStr) && !isNoiseUiText(descStr)) {
             appendFormattedLine(out, isImg ? "[Gambar Soal]: " + descStr : descStr, lastTypeTag, state);
@@ -213,12 +231,25 @@ public class ScreenReaderService extends AccessibilityService {
     }
 
     private static boolean isNoiseUiText(String s) {
-        String lower = s.toLowerCase();
+        String lower = s.toLowerCase(java.util.Locale.ROOT).trim();
         return lower.equals("cari di halaman")
                 || lower.equals("pertanyaan ini wajib diisi")
+                || lower.equals("wajib diisi")
+                || lower.equals("opsional")
                 || lower.equals("batalkan pilihan")
+                || lower.equals("hapus pilihan")
+                || lower.equals("clear selection")
                 || lower.equals("kirim")
+                || lower.equals("submit")
+                || lower.equals("berikutnya")
+                || lower.equals("selanjutnya")
+                || lower.equals("kembali")
+                || lower.equals("next")
+                || lower.equals("back")
+                || lower.equals("lihat skor")
                 || lower.equals("kosongkan formulir")
-                || lower.equals("jawaban anda");
+                || lower.equals("jawaban anda")
+                || lower.matches("^\\d+\\s*poin$")
+                || lower.matches("^(?:halaman|page)\\s+\\d+\\s+(?:dari|of)\\s+\\d+$");
     }
 }
