@@ -557,10 +557,35 @@ public class AiStealthController {
         if (raw == null) return "";
         String[] lines = raw.split("\\r?\\n");
         StringBuilder sb = new StringBuilder();
+        java.util.Set<String> seenNonStructured = new java.util.HashSet<>();
         String prevLine = "";
         for (String line : lines) {
             String t = line.trim();
             if (t.isEmpty() || t.equals(prevLine)) continue;
+            String lower = t.toLowerCase(Locale.ROOT);
+            if (lower.equals("wajib diisi") || lower.equals("opsional")
+                    || lower.equals("hapus pilihan") || lower.equals("clear selection")
+                    || lower.equals("submit") || lower.equals("berikutnya")
+                    || lower.equals("selanjutnya") || lower.equals("kembali")
+                    || lower.equals("next") || lower.equals("back")
+                    || lower.equals("lihat skor")
+                    || lower.matches("^\\d+\\s*poin$")
+                    || lower.matches("^(?:halaman|page)\\s+\\d+\\s+(?:dari|of)\\s+\\d+$")) {
+                continue;
+            }
+            boolean isStructured = t.startsWith("[SOAL NOMOR ")
+                    || t.startsWith("[TIPE:")
+                    || t.startsWith("[OPSI]")
+                    || lower.equals("benar")
+                    || lower.equals("salah")
+                    || lower.equals("true")
+                    || lower.equals("false")
+                    || t.matches("^[A-Ea-e][.)]\\s+.*")
+                    || t.matches("^\\d{1,3}[.):\\-]\\s+.*");
+            if (!isStructured) {
+                if (seenNonStructured.contains(lower)) continue;
+                seenNonStructured.add(lower);
+            }
             prevLine = t;
             if (sb.length() > 0) sb.append('\n');
             sb.append(t);
@@ -606,25 +631,365 @@ public class AiStealthController {
         return nums;
     }
 
-    private String buildExamFormatRules(List<String> detectedNums) {
-        String numberLockRule = detectedNums.isEmpty()
-                ? "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal.\n"
-                : "- NOMOR SOAL DI HALAMAN INI: " + String.join(", ", detectedNums) + ". Jawab SEMUA nomor soal tersebut secara berurutan!\n";
+    private boolean isNextNumber(String current, String next) {
+        try {
+            return Integer.parseInt(next) == Integer.parseInt(current) + 1;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private String classifyBlockFormat(String blockText) {
+        String upper = blockText.toUpperCase(Locale.ROOT);
+        String lower = blockText.toLowerCase(Locale.ROOT);
+        if (upper.contains("[TIPE: KOTAK CENTANG / PGK]")
+                || lower.contains("pilih dua") || lower.contains("lebih dari satu")
+                || lower.contains("kotak centang") || lower.contains("pilihan ganda kompleks")) {
+            return "PGK";
+        }
+        if (upper.contains("[TIPE: MENJODOHKAN")
+                || lower.contains("jodohkan") || lower.contains("pasangkan")
+                || lower.contains("cocokkan") || lower.contains("tarik garis")
+                || (lower.contains("1)") && lower.contains("2)"))) {
+            return "MENJODOHKAN";
+        }
+        if (upper.contains("[TIPE: PARAGRAF / ISIAN-URAIAN]")
+                || lower.contains("uraikan") || lower.contains("jelaskan")
+                || lower.contains("mengapa") || lower.contains("bagaimana")
+                || lower.contains("analisis")) {
+            return "URAIAN";
+        }
+        if (upper.contains("[TIPE: JAWABAN SINGKAT / ISIAN]")
+                || lower.contains("____") || lower.contains("isi titik") || lower.contains("isian singkat")) {
+            return "ISIAN";
+        }
+        if (upper.contains("[TIPE: BULAT / PG-BENAR-SALAH]")
+                || Pattern.compile("\\b[A-E]\\.\\s+").matcher(blockText).find()
+                || (lower.contains("benar") && lower.contains("salah"))) {
+            return "PG";
+        }
+        return "ISIAN";
+    }
+
+    private static class QuestionMeta {
+        final String number;
+        final String format;
+        final List<String> optLetters = new ArrayList<>();
+        final List<String> optTexts = new ArrayList<>();
+        final List<String> pool = new ArrayList<>();
+
+        QuestionMeta(String number, String format) {
+            this.number = number;
+            this.format = format;
+        }
+    }
+
+    private List<QuestionMeta> parseQuestionMetas(String screenText) {
+        String[] lines = screenText.split("\\r?\\n");
+        List<QuestionMeta> metas = new ArrayList<>();
+        String currentNum = "";
+        List<String> blockLines = new ArrayList<>();
+        Pattern header = Pattern.compile("^(?:\\[SOAL NOMOR (\\d{1,3})\\]\\s*)?(?:soal\\s*|no\\.?\\s*)?(\\d{1,3})\\s*\\.\\s+.*$", Pattern.CASE_INSENSITIVE);
+
+        for (String line : lines) {
+            Matcher m = header.matcher(line);
+            if (m.matches()) {
+                String cand = m.group(1) != null ? m.group(1) : m.group(2);
+                if (m.group(1) != null || currentNum.isEmpty() || isNextNumber(currentNum, cand)) {
+                    if (!currentNum.isEmpty()) {
+                        metas.add(buildQuestionMeta(currentNum, blockLines));
+                    }
+                    currentNum = cand;
+                    blockLines.clear();
+                    blockLines.add(line);
+                    continue;
+                }
+            }
+            if (!currentNum.isEmpty()) {
+                blockLines.add(line);
+            }
+        }
+        if (!currentNum.isEmpty()) {
+            metas.add(buildQuestionMeta(currentNum, blockLines));
+        }
+        return metas;
+    }
+
+    private QuestionMeta buildQuestionMeta(String num, List<String> blockLines) {
+        StringBuilder sb = new StringBuilder();
+        for (String l : blockLines) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(l);
+        }
+        String fmt = classifyBlockFormat(sb.toString());
+        QuestionMeta meta = new QuestionMeta(num, fmt);
+
+        Pattern poolPattern = Pattern.compile("^(?:opsi|pilihan)\\s*[:\\-]\\s*(.+)$", Pattern.CASE_INSENSITIVE);
+        Pattern optPattern = Pattern.compile("^([A-Fa-f])[.)]\\s+(.+)$");
+
+        for (int i = 1; i < blockLines.size(); i++) {
+            String t = blockLines.get(i).trim();
+            if (t.isEmpty() || t.startsWith("[TIPE:") || t.startsWith("[SOAL NOMOR ")) continue;
+            Matcher pm = poolPattern.matcher(t);
+            if (pm.matches()) {
+                for (String item : pm.group(1).split("[|;,]")) {
+                    String c = item.trim();
+                    if (!c.isEmpty() && !meta.pool.contains(c)) meta.pool.add(c);
+                }
+                continue;
+            }
+            Matcher om = optPattern.matcher(t);
+            if (om.matches()) {
+                meta.optLetters.add(om.group(1).toUpperCase(Locale.ROOT));
+                meta.optTexts.add(om.group(2).trim());
+            }
+        }
+
+        if (meta.optLetters.isEmpty() && ("PG".equals(fmt) || "PGK".equals(fmt))) {
+            String[] letters = new String[]{"A", "B", "C", "D", "E", "F"};
+            for (int i = 1; i < blockLines.size() && meta.optLetters.size() < letters.length; i++) {
+                String t = blockLines.get(i).trim();
+                if (t.isEmpty() || t.startsWith("[TIPE:") || t.startsWith("[SOAL NOMOR ")
+                        || t.startsWith("[Gambar") || t.startsWith("[Keterangan")
+                        || poolPattern.matcher(t).matches()) continue;
+                if (t.startsWith("[OPSI]")) t = t.substring(6).trim();
+                else if (t.matches("^[•\\-*]\\s+.*")) t = t.replaceFirst("^[•\\-*]\\s+", "").trim();
+                if (!t.isEmpty()) {
+                    meta.optLetters.add(letters[meta.optLetters.size()]);
+                    meta.optTexts.add(t);
+                }
+            }
+        }
+        return meta;
+    }
+
+    private String formatQuestionMap(List<QuestionMeta> metas) {
+        List<String> parts = new ArrayList<>();
+        for (QuestionMeta m : metas) parts.add(m.number + " -> " + m.format);
+        return String.join(", ", parts);
+    }
+
+    private String buildAvailableOptionsLock(List<QuestionMeta> metas) {
+        StringBuilder sb = new StringBuilder();
+        for (QuestionMeta m : metas) {
+            if (!m.optLetters.isEmpty()) {
+                sb.append("- Soal ").append(m.number).append(" [").append(m.format).append("]: ");
+                for (int i = 0; i < m.optLetters.size(); i++) {
+                    if (i > 0) sb.append(" | ");
+                    sb.append(m.optLetters.get(i)).append(". ").append(m.optTexts.get(i));
+                }
+                sb.append('\n');
+            } else if (!m.pool.isEmpty()) {
+                sb.append("- Soal ").append(m.number).append(" [").append(m.format).append("]: Opsi pasangan=[")
+                  .append(String.join(" | ", m.pool)).append("]\n");
+            }
+        }
+        if (sb.length() == 0) return "";
+        return "DAFTAR OPSI TERSEDIA (WAJIB pilih HANYA dari opsi di bawah ini, huruf dan teks harus cocok persis):\n"
+                + sb.toString();
+    }
+
+    private String normalizeMatchText(String s) {
+        return s.toLowerCase(Locale.ROOT)
+                .replaceAll("\\s+", " ")
+                .replaceFirst("^[•\\-*]\\s+", "")
+                .replaceAll("[.,;:!?]+$", "")
+                .trim();
+    }
+
+    private int matchOptionIdxByText(String rawText, QuestionMeta meta) {
+        String needle = normalizeMatchText(rawText);
+        if (needle.isEmpty() || meta.optTexts.isEmpty()) return -1;
+        for (int i = 0; i < meta.optTexts.size(); i++) {
+            if (normalizeMatchText(meta.optTexts.get(i)).equals(needle)) return i;
+        }
+        if (needle.length() >= 3) {
+            int matchIdx = -1;
+            int hits = 0;
+            for (int i = 0; i < meta.optTexts.size(); i++) {
+                String cand = normalizeMatchText(meta.optTexts.get(i));
+                if (cand.contains(needle) || needle.contains(cand)) {
+                    matchIdx = i;
+                    hits++;
+                }
+            }
+            if (hits == 1) return matchIdx;
+        }
+        return -1;
+    }
+
+    private int findLetterIdx(String letter, QuestionMeta meta) {
+        String target = letter.toUpperCase(Locale.ROOT);
+        for (int i = 0; i < meta.optLetters.size(); i++) {
+            if (meta.optLetters.get(i).equals(target)) return i;
+        }
+        return -1;
+    }
+
+    private String snapPoolValue(String rawTarget, List<String> pool) {
+        String trimmed = rawTarget.trim();
+        String needle = normalizeMatchText(trimmed);
+        if (needle.isEmpty() || pool.isEmpty()) return trimmed;
+        for (String p : pool) {
+            if (normalizeMatchText(p).equals(needle)) return p;
+        }
+        if (needle.length() >= 2) {
+            String best = null;
+            int hits = 0;
+            for (String p : pool) {
+                String cand = normalizeMatchText(p);
+                if (cand.contains(needle) || needle.contains(cand)) {
+                    best = p;
+                    hits++;
+                }
+            }
+            if (hits == 1 && best != null) return best;
+        }
+        return trimmed;
+    }
+
+    private String reconcileAnswersWithOptions(String answerText, List<QuestionMeta> metas) {
+        if (answerText == null || answerText.trim().isEmpty() || metas.isEmpty()) return answerText;
+        java.util.Map<String, QuestionMeta> byNum = new java.util.HashMap<>();
+        for (QuestionMeta m : metas) byNum.put(m.number, m);
+
+        String[] lines = answerText.split("\\r?\\n");
+        int splitIdx = lines.length;
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].trim().toLowerCase(Locale.ROOT).startsWith("penjelasan")) {
+                splitIdx = i;
+                break;
+            }
+        }
+
+        Pattern primaryRe = Pattern.compile("^(\\d{1,3})(?:\\s*[.):\\-]\\s*(.*)|([A-Fa-f](?:\\s*[.)]\\s*.*)?))$");
+        Pattern stripNumRe = Pattern.compile("^\\d{1,3}\\s*[.):\\-]?\\s*");
+        Pattern letterAndTextRe = Pattern.compile("^([A-Fa-f])\\s*[.)\\-:]\\s*(.+)$");
+        Pattern singleLetterRe = Pattern.compile("^([A-Fa-f])$");
+        Pattern arrowTargetRe = Pattern.compile("(->\\s*)([^|\\n]+?)(\\s*(?=\\||$))");
+
+        List<String> outLines = new ArrayList<>();
+        int i = 0;
+        while (i < splitIdx) {
+            String t = lines[i].trim();
+            if (t.isEmpty()) {
+                outLines.add("");
+                i++;
+                continue;
+            }
+            Matcher pm = primaryRe.matcher(t);
+            if (!pm.matches() || !byNum.containsKey(pm.group(1))) {
+                outLines.add(t);
+                i++;
+                continue;
+            }
+
+            QuestionMeta meta = byNum.get(pm.group(1));
+            List<String> seg = new ArrayList<>();
+            seg.add(t);
+            i++;
+            while (i < splitIdx && lines[i].trim().startsWith("-")) {
+                seg.add(lines[i].trim());
+                i++;
+            }
+
+            if ("PG".equals(meta.format) && !meta.optLetters.isEmpty()) {
+                String body = stripNumRe.matcher(seg.get(0)).replaceFirst("").trim();
+                int idx = -1;
+                Matcher lt = letterAndTextRe.matcher(body);
+                Matcher sl = singleLetterRe.matcher(body);
+                if (lt.matches()) {
+                    idx = matchOptionIdxByText(lt.group(2), meta);
+                    if (idx < 0) idx = findLetterIdx(lt.group(1), meta);
+                } else if (sl.matches()) {
+                    idx = findLetterIdx(sl.group(1), meta);
+                } else {
+                    idx = matchOptionIdxByText(body, meta);
+                }
+                if (idx >= 0) {
+                    outLines.add(meta.number + ". " + meta.optLetters.get(idx) + ". " + meta.optTexts.get(idx));
+                    continue;
+                }
+            } else if ("PGK".equals(meta.format) && !meta.optLetters.isEmpty()) {
+                List<String> rawTokens = new ArrayList<>();
+                String firstBody = stripNumRe.matcher(seg.get(0)).replaceFirst("").trim();
+                for (String part : firstBody.split("[|,;]")) {
+                    if (!part.trim().isEmpty()) rawTokens.add(part.trim());
+                }
+                for (int s = 1; s < seg.size(); s++) {
+                    String sub = seg.get(s).replaceFirst("^-+\\s*", "").trim();
+                    if (!sub.isEmpty()) rawTokens.add(sub);
+                }
+                List<String> chosenLetters = new ArrayList<>();
+                for (String tok : rawTokens) {
+                    int idx = -1;
+                    Matcher lt = letterAndTextRe.matcher(tok);
+                    Matcher sl = singleLetterRe.matcher(tok);
+                    if (lt.matches()) {
+                        idx = matchOptionIdxByText(lt.group(2), meta);
+                        if (idx < 0) idx = findLetterIdx(lt.group(1), meta);
+                    } else if (sl.matches()) {
+                        idx = findLetterIdx(sl.group(1), meta);
+                    } else {
+                        idx = matchOptionIdxByText(tok, meta);
+                    }
+                    if (idx >= 0) {
+                        String l = meta.optLetters.get(idx);
+                        if (!chosenLetters.contains(l)) chosenLetters.add(l);
+                    }
+                }
+                if (!chosenLetters.isEmpty()) {
+                    outLines.add(meta.number + chosenLetters.get(0));
+                    for (int c = 1; c < chosenLetters.size(); c++) {
+                        outLines.add("-" + chosenLetters.get(c));
+                    }
+                    continue;
+                }
+            } else if ("MENJODOHKAN".equals(meta.format) && !meta.pool.isEmpty()) {
+                Matcher am = arrowTargetRe.matcher(seg.get(0));
+                StringBuffer replaced = new StringBuffer();
+                while (am.find()) {
+                    String rep = am.group(1) + snapPoolValue(am.group(2), meta.pool) + am.group(3);
+                    am.appendReplacement(replaced, Matcher.quoteReplacement(rep));
+                }
+                am.appendTail(replaced);
+                outLines.add(replaced.toString());
+                continue;
+            }
+
+            outLines.addAll(seg);
+        }
+
+        for (int t = splitIdx; t < lines.length; t++) {
+            outLines.add(lines[t]);
+        }
+        return String.join("\n", outLines);
+    }
+
+    private String buildExamFormatRules(List<String> detectedNums, String formatMap, String optionLock) {
+        String numberLockRule;
+        if (!formatMap.isEmpty()) {
+            numberLockRule = "- PETA FORMAT SOAL TERDETEKSI: " + formatMap + ". Wajib jawab SEMUA nomor tersebut secara berurutan!\n";
+        } else if (!detectedNums.isEmpty()) {
+            numberLockRule = "- NOMOR SOAL DI HALAMAN INI: " + String.join(", ", detectedNums) + ". Jawab SEMUA nomor soal tersebut secara berurutan!\n";
+        } else {
+            numberLockRule = "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal.\n";
+        }
         return numberLockRule
+                + (!optionLock.isEmpty() ? optionLock : "")
                 + "- Baca seluruh teks cerita/wacana dan semua soal dari atas sampai bawah halaman dengan teliti.\n"
                 + "- STRUKTUR OUTPUT WAJIB:\n"
                 + "  Bagian 1 (PALING ATAS): Tulis semua JAWABAN FINAL langsung sesuai format soal tanpa kalimat pembuka.\n"
                 + "  Bagian 2 (DI BAWAHNYA): Setelah seluruh jawaban selesai, buat 1 baris kosong lalu tulis judul Penjelasan: dan berikan penjelasan singkat per nomor.\n"
                 + "- DILARANG memakai LaTeX ($...$, \\frac, \\times) atau Markdown (**, ##, backtick). Tulis rumus matematika dengan teks biasa (x, /, +, -, =, √, ^).\n"
                 + "- Petakan setiap soal ke 1 dari 5 format jawaban wajib berikut:\n"
-                + "  1. [PILIHAN GANDA / BENAR-SALAH] -> Nomor. Huruf. Teks jawaban (contoh: 4. C. Yaumul Hisab atau 11. Benar)\n"
-                + "  2. [PILIHAN GANDA KOMPLEKS / KOTAK CENTANG] -> Format bertingkat:\n"
+                + "  1. [PG] Pilihan Ganda / Benar-Salah -> Nomor. Huruf. Teks jawaban persis (contoh: 4. C. Yaumul Hisab)\n"
+                + "  2. [PGK] Pilihan Ganda Kompleks / Kotak Centang -> Format bertingkat:\n"
                 + "     1A\n"
                 + "     -D\n"
-                + "     (jika tanpa huruf opsi: 6. Pernyataan 1 lalu baris bawahnya -Pernyataan 3)\n"
-                + "  3. [MENJODOHKAN] -> Nomor. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y\n"
-                + "  4. [ISIAN SINGKAT] -> Nomor. Jawaban singkat tepat\n"
-                + "  5. [ESSAY / URAIAN] -> Nomor. Jawaban uraian inti yang padat dan jelas\n";
+                + "  3. [MENJODOHKAN] -> Nomor. 1) Premis A -> Pasangan X | 2) Premis B -> Pasangan Y (persis dari Opsi pasangan)\n"
+                + "  4. [ISIAN] Isian Singkat -> Nomor. Jawaban singkat tepat\n"
+                + "  5. [URAIAN] Essay / Uraian -> Nomor. Jawaban uraian inti yang padat dan jelas\n";
     }
 
     private void startProgressiveVerifiedSolve(String rawScreenText, String statusLabel, boolean isCrossVerify) {
@@ -637,6 +1002,9 @@ public class AiStealthController {
 
         String trimmedScreen = rawScreenText.length() > 19000 ? rawScreenText.substring(0, 19000) : rawScreenText;
         List<String> detectedNums = extractDetectedQuestionNumbers(trimmedScreen);
+        final List<QuestionMeta> detectedMetas = parseQuestionMetas(trimmedScreen);
+        String formatMap = formatQuestionMap(detectedMetas);
+        String optionLock = buildAvailableOptionsLock(detectedMetas);
 
         outputView.setVisibility(View.VISIBLE);
         outputView.setText(isCrossVerify
@@ -647,18 +1015,25 @@ public class AiStealthController {
         bottomActionRow.setVisibility(View.GONE);
 
         String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan:\n" + aiPromptBuffer.toString() + "\n") : "";
-        String formatRules = buildExamFormatRules(detectedNums);
+        String formatRules = buildExamFormatRules(detectedNums, formatMap, optionLock);
         String fullPrompt = "Jawab SEMUA soal pada halaman berikut dalam Bahasa Indonesia dengan akurasi 100%.\n"
                 + "Letakkan JAWABAN FINAL di bagian paling atas, baru setelah itu tulis Penjelasan: di bawahnya.\n\n"
                 + formatRules + extraNote + "\n"
                 + "Data Halaman Lengkap:\n" + trimmedScreen;
 
         GeminiImeClient.StreamCallback cb = new GeminiImeClient.StreamCallback() {
-            @Override public void onToken(String chunk) {}
+            @Override public void onToken(String chunk) {
+                if (aiOutputBuffer.length() == 0) {
+                    outputView.setText("");
+                }
+                aiOutputBuffer.append(chunk);
+                outputView.setText(GeminiImeClient.cleanReadableOutput(aiOutputBuffer.toString()));
+            }
             @Override public void onComplete(String fullText) {
                 isRequestRunning = false;
                 updateUsageBanner();
-                String finalAnswer = alignAnswerNumbersWithQuestions(cleanAiAnswer(fullText), detectedNums);
+                String aligned = alignAnswerNumbersWithQuestions(cleanAiAnswer(fullText), detectedNums);
+                String finalAnswer = reconcileAnswersWithOptions(aligned, detectedMetas);
                 aiOutputBuffer.setLength(0);
                 aiOutputBuffer.append(finalAnswer);
                 if (finalAnswer.isEmpty()) {
