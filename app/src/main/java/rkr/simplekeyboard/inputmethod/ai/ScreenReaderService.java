@@ -103,9 +103,19 @@ public class ScreenReaderService extends AccessibilityService {
         }
 
         StringBuilder sb = new StringBuilder();
+        java.util.Set<String> seenNonStructured = new java.util.HashSet<>();
         String prev = "";
         for (String line : lines) {
             if (line.equals(prev)) continue;
+            String lower = line.toLowerCase(java.util.Locale.ROOT);
+            boolean isStructured = line.startsWith("[SOAL NOMOR ")
+                    || line.startsWith("[TIPE:")
+                    || line.matches("^[A-Ea-e][.)]\\s+.*")
+                    || line.matches("^\\d{1,3}[.):\\-]\\s+.*");
+            if (!isStructured) {
+                if (seenNonStructured.contains(lower)) continue;
+                seenNonStructured.add(lower);
+            }
             prev = line;
             if (sb.length() > 0) sb.append("\n");
             sb.append(line);
