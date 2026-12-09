@@ -14,11 +14,17 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CompletionService;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import rkr.simplekeyboard.inputmethod.BuildConfig;
@@ -74,6 +80,14 @@ public class GeminiImeClient {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger activeRequestGen = new AtomicInteger(0);
     private final ConcurrentHashMap<String, Long> cooldownUntilMs = new ConcurrentHashMap<>();
+    private final Map<String, String> responseCache = Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > 32;
+                }
+            }
+    );
     private volatile String lastUsageStatus = "AI Siap";
 
     public interface StreamCallback {
@@ -388,6 +402,19 @@ public class GeminiImeClient {
         final int reqGen = activeRequestGen.incrementAndGet();
         executor.execute(() -> {
             long startMs = System.currentTimeMillis();
+            String cacheKey = "scan:" + initialPrompt.hashCode();
+            String cached = responseCache.get(cacheKey);
+            if (cached != null && isUsableExamResponse(cached)) {
+                lastUsageStatus = "0.0dtk · Cache";
+                mainHandler.post(() -> {
+                    if (reqGen == activeRequestGen.get()) {
+                        callback.onToken(cached);
+                        callback.onComplete(cached);
+                    }
+                });
+                return;
+            }
+
             List<ProviderTarget> allTargets = buildTargets(false);
             if (allTargets.isEmpty()) {
                 lastUsageStatus = "API Key kosong saat build";
@@ -402,7 +429,7 @@ public class GeminiImeClient {
             List<ChatTurn> singleTurn = new ArrayList<>();
             singleTurn.add(new ChatTurn("user", initialPrompt));
 
-            executePool(reqGen, allTargets, systemInstruction, singleTurn, 14000, true, false, startMs, callback);
+            executePool(reqGen, allTargets, systemInstruction, singleTurn, 13000, true, true, cacheKey, startMs, callback);
         });
     }
 
@@ -429,7 +456,7 @@ public class GeminiImeClient {
             List<ChatTurn> turns = new ArrayList<>();
             turns.add(new ChatTurn("user", verifyPrompt));
 
-            executePool(reqGen, allTargets, systemInstruction, turns, 14000, true, false, startMs, callback);
+            executePool(reqGen, allTargets, systemInstruction, turns, 14000, true, false, "", startMs, callback);
         });
     }
 
@@ -472,7 +499,24 @@ public class GeminiImeClient {
             }
             turns.add(new ChatTurn("user", usr));
 
-            executePool(reqGen, orderedPool, sys, turns, 9000, false, true, startMs, callback);
+            String cacheKey = (priorTurns == null || priorTurns.isEmpty()) && !"ask".equals(action)
+                    ? action + ":" + usr.hashCode()
+                    : "";
+            if (!cacheKey.isEmpty()) {
+                String cached = responseCache.get(cacheKey);
+                if (cached != null && isValidResponse(cached)) {
+                    lastUsageStatus = "0.0dtk · Cache";
+                    mainHandler.post(() -> {
+                        if (reqGen == activeRequestGen.get()) {
+                            callback.onToken(cached);
+                            callback.onComplete(cached);
+                        }
+                    });
+                    return;
+                }
+            }
+
+            executePool(reqGen, orderedPool, sys, turns, 8500, false, true, cacheKey, startMs, callback);
         });
     }
 
@@ -484,30 +528,86 @@ public class GeminiImeClient {
             int readTimeoutMs,
             boolean examMode,
             boolean allowStreaming,
+            String cacheKey,
             long startMs,
             StreamCallback callback
     ) {
         StringBuilder errTrace = new StringBuilder();
-        for (ProviderTarget target : pool) {
-            if (reqGen != activeRequestGen.get()) return;
+        int idx = 0;
 
-            AttemptResult res;
-            if (allowStreaming && target.isNativeGemini && !target.streamEndpoint.isEmpty()) {
-                res = executeGeminiSseStream(reqGen, target, systemInstruction, turns, readTimeoutMs, callback);
+        // Try fast native Gemini SSE streaming on index 0 first for instant TTFT
+        if (allowStreaming && !pool.isEmpty()) {
+            ProviderTarget primary = pool.get(0);
+            if (primary.isNativeGemini && !primary.streamEndpoint.isEmpty()) {
+                AttemptResult streamed = executeGeminiSseStream(reqGen, primary, systemInstruction, turns, readTimeoutMs, callback);
                 if (reqGen != activeRequestGen.get()) return;
-                if (isValidResponse(res.text)) {
-                    cooldownUntilMs.remove(target.name);
+                boolean ok = examMode ? isUsableExamResponse(streamed.text) : isValidResponse(streamed.text);
+                if (ok) {
+                    cooldownUntilMs.remove(primary.name);
                     double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
-                    lastUsageStatus = String.format(Locale.US, "%.1fdtk · %s", elapsedSec, target.name);
-                    final String finalOut = cleanReadableOutput(res.text);
+                    lastUsageStatus = String.format(Locale.US, "%.1fdtk · %s", elapsedSec, primary.name);
+                    final String finalOut = cleanReadableOutput(streamed.text);
+                    if (cacheKey != null && !cacheKey.isEmpty()) responseCache.put(cacheKey, finalOut);
                     mainHandler.post(() -> {
                         if (reqGen == activeRequestGen.get()) callback.onComplete(finalOut);
                     });
                     return;
                 }
+                recordFailureCooldown(primary, streamed.httpCode);
+                errTrace.append(primary.name).append(": ").append(streamed.errorReason);
+                idx = 1;
             }
+        }
 
-            res = executeSingleSync(target, systemInstruction, turns, readTimeoutMs);
+        // 2-way parallel race for the next two healthy providers to cut tail latency
+        if (pool.size() - idx >= 2) {
+            final ProviderTarget t1 = pool.get(idx);
+            final ProviderTarget t2 = pool.get(idx + 1);
+            idx += 2;
+
+            CompletionService<AttemptResult> race = new ExecutorCompletionService<>(executor);
+            Future<AttemptResult> f1 = race.submit(() -> executeSingleSync(t1, systemInstruction, turns, readTimeoutMs));
+            Future<AttemptResult> f2 = race.submit(() -> executeSingleSync(t2, systemInstruction, turns, readTimeoutMs));
+
+            for (int r = 0; r < 2; r++) {
+                if (reqGen != activeRequestGen.get()) {
+                    f1.cancel(true);
+                    f2.cancel(true);
+                    return;
+                }
+                try {
+                    Future<AttemptResult> doneFuture = race.take();
+                    AttemptResult res = doneFuture.get();
+                    ProviderTarget winner = (doneFuture == f1) ? t1 : t2;
+                    boolean ok = examMode ? isUsableExamResponse(res.text) : isValidResponse(res.text);
+                    if (ok) {
+                        f1.cancel(true);
+                        f2.cancel(true);
+                        cooldownUntilMs.remove(winner.name);
+                        double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
+                        lastUsageStatus = String.format(Locale.US, "%.1fdtk · %s", elapsedSec, winner.name);
+                        final String finalOut = cleanReadableOutput(res.text);
+                        if (cacheKey != null && !cacheKey.isEmpty()) responseCache.put(cacheKey, finalOut);
+                        mainHandler.post(() -> {
+                            if (reqGen == activeRequestGen.get()) {
+                                if (allowStreaming) callback.onToken(finalOut);
+                                callback.onComplete(finalOut);
+                            }
+                        });
+                        return;
+                    }
+                    recordFailureCooldown(winner, res.httpCode);
+                    if (errTrace.length() > 0) errTrace.append(" | ");
+                    errTrace.append(winner.name).append(": ").append(res.errorReason);
+                } catch (Exception ignored) {}
+            }
+        }
+
+        for (; idx < pool.size(); idx++) {
+            ProviderTarget target = pool.get(idx);
+            if (reqGen != activeRequestGen.get()) return;
+
+            AttemptResult res = executeSingleSync(target, systemInstruction, turns, readTimeoutMs);
             if (reqGen != activeRequestGen.get()) return;
 
             boolean ok = examMode ? isUsableExamResponse(res.text) : isValidResponse(res.text);
@@ -516,6 +616,7 @@ public class GeminiImeClient {
                 double elapsedSec = (System.currentTimeMillis() - startMs) / 1000.0;
                 lastUsageStatus = String.format(Locale.US, "%.1fdtk · %s", elapsedSec, target.name);
                 final String finalOut = cleanReadableOutput(res.text);
+                if (cacheKey != null && !cacheKey.isEmpty()) responseCache.put(cacheKey, finalOut);
                 mainHandler.post(() -> {
                     if (reqGen == activeRequestGen.get()) {
                         if (allowStreaming) callback.onToken(finalOut);
@@ -596,7 +697,7 @@ public class GeminiImeClient {
             URL url = new URL(target.streamEndpoint);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(3500);
+            conn.setConnectTimeout(2500);
             conn.setReadTimeout(readTimeoutMs);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -687,7 +788,7 @@ public class GeminiImeClient {
             URL url = new URL(target.endpoint);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(3500);
+            conn.setConnectTimeout(2500);
             conn.setReadTimeout(readTimeoutMs);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
