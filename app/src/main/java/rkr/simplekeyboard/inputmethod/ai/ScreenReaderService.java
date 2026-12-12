@@ -49,6 +49,7 @@ public class ScreenReaderService extends AccessibilityService {
     private static final Pattern STRUCT_NUM_PATTERN = Pattern.compile("^\\d{1,3}[.):\\-]\\s+.*");
     private static final Pattern POIN_PATTERN = Pattern.compile("^\\d+\\s*poin$");
     private static final Pattern PAGE_OF_PATTERN = Pattern.compile("^(?:halaman|page)\\s+\\d+\\s+(?:dari|of)\\s+\\d+$");
+    private static final Pattern INLINE_WHITESPACE = Pattern.compile("[ \\t\\u00A0]+");
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ExecutorService SCREENSHOT_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -166,20 +167,22 @@ public class ScreenReaderService extends AccessibilityService {
                     } catch (Throwable t) {
                         MAIN_HANDLER.post(() -> callback.onError("Gagal memproses gambar layar."));
                     } finally {
-                        if (finalBitmap != null && finalBitmap != croppedBitmap && finalBitmap != softBitmap) {
+                        if (finalBitmap != null && finalBitmap != croppedBitmap && finalBitmap != softBitmap && !finalBitmap.isRecycled()) {
                             finalBitmap.recycle();
                         }
-                        if (croppedBitmap != null && croppedBitmap != softBitmap) {
+                        if (croppedBitmap != null && croppedBitmap != softBitmap && !croppedBitmap.isRecycled()) {
                             croppedBitmap.recycle();
                         }
-                        if (softBitmap != null) {
+                        if (softBitmap != null && !softBitmap.isRecycled()) {
                             softBitmap.recycle();
                         }
-                        if (hwBitmap != null) {
+                        if (hwBitmap != null && !hwBitmap.isRecycled()) {
                             hwBitmap.recycle();
                         }
                         if (buffer != null) {
-                            buffer.close();
+                            try {
+                                buffer.close();
+                            } catch (Exception ignored) {}
                         }
                     }
                 }
@@ -210,28 +213,26 @@ public class ScreenReaderService extends AccessibilityService {
         List<String> lines = new ArrayList<>(64);
         int[] state = new int[]{0, 0}; // [0]=visitedNodes, [1]=totalChars
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            List<AccessibilityWindowInfo> windows = svc.getWindows();
-            if (windows != null) {
-                for (AccessibilityWindowInfo win : windows) {
-                    if (win == null) continue;
-                    int type = win.getType();
-                    if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
-                            || type == AccessibilityWindowInfo.TYPE_SYSTEM) {
-                        continue;
-                    }
-                    AccessibilityNodeInfo root = win.getRoot();
-                    if (root != null) {
-                        try {
-                            CharSequence pkg = root.getPackageName();
-                            if (pkg != null && !SELF_PKG.equals(pkg.toString())) {
-                                root.refresh();
-                                String[] lastTypeTag = new String[]{""};
-                                collectAllPageNodes(root, lastTypeTag, state, lines);
-                            }
-                        } finally {
-                            safeRecycle(root);
+        List<AccessibilityWindowInfo> windows = svc.getWindows();
+        if (windows != null) {
+            for (AccessibilityWindowInfo win : windows) {
+                if (win == null) continue;
+                int type = win.getType();
+                if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                        || type == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                    continue;
+                }
+                AccessibilityNodeInfo root = win.getRoot();
+                if (root != null) {
+                    try {
+                        CharSequence pkg = root.getPackageName();
+                        if (pkg != null && !SELF_PKG.equals(pkg.toString())) {
+                            root.refresh();
+                            String[] lastTypeTag = new String[]{""};
+                            collectAllPageNodes(root, lastTypeTag, state, lines);
                         }
+                    } finally {
+                        safeRecycle(root);
                     }
                 }
             }
@@ -278,14 +279,17 @@ public class ScreenReaderService extends AccessibilityService {
         return sb.toString();
     }
 
+    private static String normalizeNodeString(CharSequence cs) {
+        if (cs == null) return "";
+        return INLINE_WHITESPACE.matcher(cs.toString()).replaceAll(" ").trim();
+    }
+
     private static String detectElementTypeTag(AccessibilityNodeInfo node, String clsLower) {
         String roleDesc = "";
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            Bundle extras = node.getExtras();
-            if (extras != null) {
-                CharSequence rd = extras.getCharSequence("AccessibilityNodeInfo.roleDescription");
-                if (rd != null) roleDesc = rd.toString().toLowerCase(Locale.ROOT);
-            }
+        Bundle extras = node.getExtras();
+        if (extras != null) {
+            CharSequence rd = extras.getCharSequence("AccessibilityNodeInfo.roleDescription");
+            if (rd != null) roleDesc = rd.toString().toLowerCase(Locale.ROOT);
         }
 
         if (clsLower.contains("checkbox") || roleDesc.contains("check box") || roleDesc.contains("kotak centang")) {
@@ -323,12 +327,11 @@ public class ScreenReaderService extends AccessibilityService {
         boolean isImg = cls.contains("image") || cls.contains("svg") || cls.contains("canvas");
         String uiTypeTag = detectElementTypeTag(node, cls);
 
-        CharSequence textCs = node.getText();
-        CharSequence descCs = node.getContentDescription();
-        String textStr = textCs != null ? textCs.toString().trim() : "";
-        String descStr = descCs != null ? descCs.toString().trim() : "";
-        String tooltipStr = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.getTooltipText() != null)
-                ? node.getTooltipText().toString().trim() : "";
+        String textStr = normalizeNodeString(node.getText());
+        String descStr = normalizeNodeString(node.getContentDescription());
+        String tooltipStr = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                ? normalizeNodeString(node.getTooltipText())
+                : "";
 
         if (!uiTypeTag.isEmpty() && !uiTypeTag.equals(lastTypeTag[0])) {
             lastTypeTag[0] = uiTypeTag;
