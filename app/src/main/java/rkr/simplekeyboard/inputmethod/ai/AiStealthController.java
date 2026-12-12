@@ -26,8 +26,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -58,9 +60,12 @@ public class AiStealthController {
     private final GeminiImeClient geminiClient;
     private final AiHistoryStore historyStore;
     private final LinearLayout rootContainer, drawer, bottomActionRow;
+    private final HorizontalScrollView bottomActionScroll;
     private final LinearLayout historyPanel, historyListContainer;
     private final TextView promptPreview, usageStatusView, outputView, historySearchPreview, threadStatusView;
-    private final Button insertBtn, copyBtn, reverifyBtn, historyToggleBtn, historySearchBtn, wipeHistoryBtn;
+    private final Button askBtn, stopBtn, modeToggleBtn;
+    private final Button insertCoreBtn, insertAllBtn, copyBtn, reverifyBtn, compressBtn;
+    private final Button historyToggleBtn, historySearchBtn, wipeHistoryBtn;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     private final StringBuilder typedTriggerBuffer = new StringBuilder();
@@ -72,6 +77,7 @@ public class AiStealthController {
     private boolean isUnlocked = false, isRequestRunning = false;
     private boolean isHistoryOpen = false, isHistorySearchMode = false, wipeConfirmArmed = false;
     private boolean lastModeWasExam = false;
+    private boolean isAccurateMode;
     private String lastScannedScreenText = "";
     private String activeThreadId = null;
     private long lastShiftTapMs = 0L;
@@ -81,6 +87,7 @@ public class AiStealthController {
         this.keyboardView = keyboardView;
         this.geminiClient = new GeminiImeClient(backendUrl);
         this.historyStore = new AiHistoryStore(ime);
+        this.isAccurateMode = historyStore.isAccurateMode();
         Context ctx = ime;
 
         rootContainer = new LinearLayout(ctx);
@@ -90,43 +97,69 @@ public class AiStealthController {
 
         drawer = new LinearLayout(ctx);
         drawer.setOrientation(LinearLayout.VERTICAL);
-        drawer.setBackground(makeTopBorderBox("#0B1120", "#1E293B"));
-        int pad = dp(ctx, 10);
-        drawer.setPadding(pad, dp(ctx, 8), pad, dp(ctx, 8));
+        drawer.setBackground(makeTopSheetDrawable("#080E1D", "#23324D", 14, ctx));
+        int hPadMain = dp(ctx, 10);
+        drawer.setPadding(hPadMain, dp(ctx, 6), hPadMain, dp(ctx, 9));
         drawer.setVisibility(View.GONE);
+
+        // Subtle drag handle indicator
+        View handleBar = new View(ctx);
+        handleBar.setBackground(makeRoundedDrawable("#334155", "#334155", 2, 0, ctx));
+        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(ctx, 36), dp(ctx, 3));
+        handleLp.gravity = Gravity.CENTER_HORIZONTAL;
+        handleLp.bottomMargin = dp(ctx, 6);
+        handleBar.setLayoutParams(handleLp);
+        drawer.addView(handleBar);
 
         // Top compact status header
         LinearLayout statusRow = new LinearLayout(ctx);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setPadding(0, 0, 0, dp(ctx, 6));
+        statusRow.setPadding(0, 0, 0, dp(ctx, 7));
 
         TextView brandBadge = new TextView(ctx);
-        brandBadge.setText("STEALTH AI");
+        brandBadge.setText("AI STEALTH");
         brandBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         brandBadge.setTypeface(Typeface.DEFAULT_BOLD);
         brandBadge.setTextColor(Color.parseColor("#60A5FA"));
-        brandBadge.setBackground(makeRoundedDrawable("#0F172A", "#1D4ED8", 6, 1, ctx));
-        brandBadge.setPadding(dp(ctx, 7), dp(ctx, 2), dp(ctx, 7), dp(ctx, 2));
+        brandBadge.setBackground(makeRoundedDrawable("#0F1E38", "#1D4ED8", 6, 1, ctx));
+        brandBadge.setPadding(dp(ctx, 7), dp(ctx, 3), dp(ctx, 7), dp(ctx, 3));
 
         usageStatusView = new TextView(ctx);
         usageStatusView.setTextColor(Color.parseColor("#38BDF8"));
         usageStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         usageStatusView.setSingleLine(true);
         LinearLayout.LayoutParams usageLp = new LinearLayout.LayoutParams(0, -2, 1f);
-        usageLp.setMarginStart(dp(ctx, 8));
+        usageLp.setMarginStart(dp(ctx, 7));
+        usageLp.setMarginEnd(dp(ctx, 4));
         usageStatusView.setLayoutParams(usageLp);
         usageStatusView.setText(geminiClient.getLastUsageStatus());
+
+        modeToggleBtn = new Button(ctx);
+        modeToggleBtn.setAllCaps(false);
+        modeToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        modeToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modeToggleBtn.setMinimumHeight(0);
+        modeToggleBtn.setMinHeight(0);
+        modeToggleBtn.setMinimumWidth(0);
+        modeToggleBtn.setMinWidth(0);
+        LinearLayout.LayoutParams modeLp = new LinearLayout.LayoutParams(-2, dp(ctx, 24));
+        modeLp.setMarginEnd(dp(ctx, 5));
+        modeToggleBtn.setLayoutParams(modeLp);
+        modeToggleBtn.setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0);
+        modeToggleBtn.setOnClickListener(v -> toggleAccurateMode());
+        syncModeButtonVisual();
 
         threadStatusView = new TextView(ctx);
         threadStatusView.setTextColor(Color.parseColor("#CBD5E1"));
         threadStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         threadStatusView.setBackground(makeRoundedDrawable("#131C31", "#263449", 6, 1, ctx));
-        threadStatusView.setPadding(dp(ctx, 7), dp(ctx, 2), dp(ctx, 7), dp(ctx, 2));
-        threadStatusView.setText("Thread Baru");
+        threadStatusView.setPadding(dp(ctx, 7), dp(ctx, 3), dp(ctx, 7), dp(ctx, 3));
+        threadStatusView.setText("Baru");
 
         statusRow.addView(brandBadge);
         statusRow.addView(usageStatusView);
+        statusRow.addView(modeToggleBtn);
         statusRow.addView(threadStatusView);
         drawer.addView(statusRow);
 
@@ -134,8 +167,8 @@ public class AiStealthController {
         LinearLayout topRow = new LinearLayout(ctx);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
-        topRow.setBackground(makeRoundedDrawable("#111827", "#334155", 10, 1, ctx));
-        topRow.setPadding(dp(ctx, 6), dp(ctx, 5), dp(ctx, 6), dp(ctx, 5));
+        topRow.setBackground(makeRoundedDrawable("#0F172A", "#334155", 11, 1, ctx));
+        topRow.setPadding(dp(ctx, 7), dp(ctx, 5), dp(ctx, 6), dp(ctx, 5));
 
         promptPreview = new TextView(ctx);
         promptPreview.setHint("Ketik prompt, Scan Soal, atau Scan Gambar...");
@@ -151,14 +184,19 @@ public class AiStealthController {
         promptPreview.setPadding(inPad, inPad, inPad, inPad);
         promptPreview.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
 
-        Button askBtn = makeSmallButton(ctx, "Kirim", "#2563EB", "#3B82F6", true);
+        askBtn = makeSmallButton(ctx, "Kirim", "#2563EB", "#3B82F6", true);
         askBtn.setOnClickListener(v -> runNormalAction("ask"));
+
+        stopBtn = makeSmallButton(ctx, "Stop", "#991B1B", "#EF4444", true);
+        stopBtn.setVisibility(View.GONE);
+        stopBtn.setOnClickListener(v -> stopActiveRequest());
 
         Button hideBtn = makeSmallButton(ctx, "Tutup", "#1E293B", "#334155", false);
         hideBtn.setOnClickListener(v -> hideStealth(true));
 
         topRow.addView(promptPreview);
         topRow.addView(askBtn);
+        topRow.addView(stopBtn);
         topRow.addView(hideBtn);
         drawer.addView(topRow);
 
@@ -167,7 +205,7 @@ public class AiStealthController {
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout actionsRow = new LinearLayout(ctx);
         actionsRow.setOrientation(LinearLayout.HORIZONTAL);
-        actionsRow.setPadding(0, dp(ctx, 7), 0, dp(ctx, 5));
+        actionsRow.setPadding(0, dp(ctx, 7), 0, dp(ctx, 6));
 
         Button scanBtn = makeSmallButton(ctx, "Scan Soal", "#059669", "#10B981", true);
         scanBtn.setOnClickListener(v -> scanScreenAndSolve());
@@ -181,6 +219,15 @@ public class AiStealthController {
         historyToggleBtn.setOnClickListener(v -> toggleHistoryPanel());
         actionsRow.addView(historyToggleBtn);
 
+        addStyledActionButton(ctx, actionsRow, "Ringkas", "summarize", "#312E81", "#6366F1", true);
+        addStyledActionButton(ctx, actionsRow, "Translate ID", "translate_id", "#1E293B", "#3B82F6", false);
+        addStyledActionButton(ctx, actionsRow, "Translate EN", "translate_en", "#131C31", "#263449", false);
+        addStyledActionButton(ctx, actionsRow, "Jelaskan", "explain", "#131C31", "#263449", false);
+        addStyledActionButton(ctx, actionsRow, "Smart Reply", "reply", "#131C31", "#263449", false);
+        addStyledActionButton(ctx, actionsRow, "Grammar", "grammar", "#131C31", "#263449", false);
+        addStyledActionButton(ctx, actionsRow, "Formal", "formal", "#131C31", "#263449", false);
+        addStyledActionButton(ctx, actionsRow, "Santai", "casual", "#131C31", "#263449", false);
+
         Button newChatBtn = makeSmallButton(ctx, "Baru", "#1E293B", "#334155", false);
         newChatBtn.setOnClickListener(v -> startNewConversation());
         actionsRow.addView(newChatBtn);
@@ -193,18 +240,13 @@ public class AiStealthController {
         clearBtn.setOnClickListener(v -> clearStealthPrompt());
         actionsRow.addView(clearBtn);
 
-        addActionButton(ctx, actionsRow, "Grammar", "grammar");
-        addActionButton(ctx, actionsRow, "Formal", "formal");
-        addActionButton(ctx, actionsRow, "Santai", "casual");
-        addActionButton(ctx, actionsRow, "Translate EN", "translate_en");
-        addActionButton(ctx, actionsRow, "Smart Reply", "reply");
         scroll.addView(actionsRow);
         drawer.addView(scroll);
 
         // Separate, auto-hidden manual history panel
         historyPanel = new LinearLayout(ctx);
         historyPanel.setOrientation(LinearLayout.VERTICAL);
-        historyPanel.setBackground(makeRoundedDrawable("#0F172A", "#1E293B", 10, 1, ctx));
+        historyPanel.setBackground(makeRoundedDrawable("#0F172A", "#23324D", 10, 1, ctx));
         int hPad = dp(ctx, 8);
         historyPanel.setPadding(hPad, hPad, hPad, hPad);
         LinearLayout.LayoutParams histLp = new LinearLayout.LayoutParams(-1, -2);
@@ -247,7 +289,7 @@ public class AiStealthController {
         historyPanel.addView(searchBarRow);
 
         ScrollView historyScroll = new ScrollView(ctx);
-        LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(-1, dp(ctx, 138));
+        LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(-1, dp(ctx, 142));
         hsLp.topMargin = dp(ctx, 6);
         historyScroll.setLayoutParams(hsLp);
 
@@ -259,10 +301,10 @@ public class AiStealthController {
 
         // Answer card
         outputView = new TextView(ctx);
-        outputView.setTextColor(Color.parseColor("#F8FAFC"));
-        outputView.setBackground(makeRoundedDrawable("#131C31", "#263449", 10, 1, ctx));
+        outputView.setTextColor(Color.parseColor("#F1F5F9"));
+        outputView.setBackground(makeRoundedDrawable("#0E172A", "#26354D", 11, 1, ctx));
         outputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        outputView.setLineSpacing(dp(ctx, 2), 1.15f);
+        outputView.setLineSpacing(dp(ctx, 2), 1.18f);
         outputView.setMaxLines(11);
         outputView.setVerticalScrollBarEnabled(true);
         outputView.setMovementMethod(new ScrollingMovementMethod());
@@ -271,14 +313,23 @@ public class AiStealthController {
         outputView.setVisibility(View.GONE);
         drawer.addView(outputView);
 
+        // Scrollable output action bar so buttons never clip on small screens
+        bottomActionScroll = new HorizontalScrollView(ctx);
+        bottomActionScroll.setHorizontalScrollBarEnabled(false);
+        bottomActionScroll.setVisibility(View.GONE);
+        LinearLayout.LayoutParams basLp = new LinearLayout.LayoutParams(-1, -2);
+        basLp.topMargin = dp(ctx, 6);
+        bottomActionScroll.setLayoutParams(basLp);
+
         bottomActionRow = new LinearLayout(ctx);
         bottomActionRow.setOrientation(LinearLayout.HORIZONTAL);
-        bottomActionRow.setGravity(Gravity.END);
-        bottomActionRow.setPadding(0, dp(ctx, 6), 0, 0);
-        bottomActionRow.setVisibility(View.GONE);
+        bottomActionRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        insertBtn = makeSmallButton(ctx, "Sisipkan", "#059669", "#10B981", true);
-        insertBtn.setOnClickListener(v -> insertOutputToEditor());
+        insertCoreBtn = makeSmallButton(ctx, "Sisip Inti", "#059669", "#10B981", true);
+        insertCoreBtn.setOnClickListener(v -> insertOutputToEditor(true));
+
+        insertAllBtn = makeSmallButton(ctx, "Sisip Semua", "#0F766E", "#14B8A6", false);
+        insertAllBtn.setOnClickListener(v -> insertOutputToEditor(false));
 
         copyBtn = makeSmallButton(ctx, "Salin", "#2563EB", "#3B82F6", false);
         copyBtn.setOnClickListener(v -> copyOutputToClipboard());
@@ -286,35 +337,97 @@ public class AiStealthController {
         reverifyBtn = makeSmallButton(ctx, "Cek Ulang", "#D97706", "#F59E0B", false);
         reverifyBtn.setOnClickListener(v -> manuallyReverifyAnswer());
 
-        bottomActionRow.addView(insertBtn);
+        compressBtn = makeSmallButton(ctx, "Ringkas Hasil", "#4338CA", "#6366F1", false);
+        compressBtn.setOnClickListener(v -> compressCurrentOutput());
+
+        bottomActionRow.addView(insertCoreBtn);
+        bottomActionRow.addView(insertAllBtn);
         bottomActionRow.addView(copyBtn);
         bottomActionRow.addView(reverifyBtn);
-        drawer.addView(bottomActionRow);
+        bottomActionRow.addView(compressBtn);
+        bottomActionScroll.addView(bottomActionRow);
+        drawer.addView(bottomActionScroll);
 
         rootContainer.addView(drawer, new LinearLayout.LayoutParams(-1, -2));
         rootContainer.addView(keyboardView, new LinearLayout.LayoutParams(-1, -2));
+        refreshHistoryToggleLabel();
+    }
+
+    private void toggleAccurateMode() {
+        isAccurateMode = !isAccurateMode;
+        historyStore.setAccurateMode(isAccurateMode);
+        syncModeButtonVisual();
+        usageStatusView.setText(isAccurateMode ? "Mode Akurat (Detail)" : "Mode Cepat (Kilat)");
+    }
+
+    private void syncModeButtonVisual() {
+        if (isAccurateMode) {
+            modeToggleBtn.setText("🎯 Akurat");
+            modeToggleBtn.setTextColor(Color.parseColor("#E9D5FF"));
+            modeToggleBtn.setBackground(makeRoundedDrawable("#2E1065", "#7C3AED", 6, 1, ime));
+        } else {
+            modeToggleBtn.setText("⚡ Cepat");
+            modeToggleBtn.setTextColor(Color.parseColor("#BFDBFE"));
+            modeToggleBtn.setBackground(makeRoundedDrawable("#0F2447", "#2563EB", 6, 1, ime));
+        }
+    }
+
+    private void setRequestRunningState(boolean running) {
+        isRequestRunning = running;
+        askBtn.setVisibility(running ? View.GONE : View.VISIBLE);
+        stopBtn.setVisibility(running ? View.VISIBLE : View.GONE);
+    }
+
+    private void stopActiveRequest() {
+        if (!isRequestRunning) return;
+        geminiClient.cancelActiveRequest();
+        setRequestRunningState(false);
+        usageStatusView.setText("Dibatalkan");
+        if (aiOutputBuffer.length() > 0) {
+            String partial = GeminiImeClient.cleanReadableOutput(aiOutputBuffer.toString());
+            aiOutputBuffer.setLength(0);
+            aiOutputBuffer.append(partial);
+            outputView.setText(partial + "\n\n[Dihentikan]");
+            bottomActionScroll.setVisibility(partial.isEmpty() ? View.GONE : View.VISIBLE);
+        } else {
+            outputView.setVisibility(View.VISIBLE);
+            outputView.setText("Permintaan dihentikan.");
+            bottomActionScroll.setVisibility(View.GONE);
+        }
+        rootContainer.requestLayout();
+    }
+
+    private void refreshHistoryToggleLabel() {
+        if (isHistoryOpen) {
+            historyToggleBtn.setText("Tutup Histori");
+        } else {
+            int count = historyStore.getThreadCount();
+            historyToggleBtn.setText(count > 0 ? ("Histori (" + count + ")") : "Histori");
+        }
     }
 
     private void startNewConversation() {
         geminiClient.cancelActiveRequest();
-        isRequestRunning = false;
+        setRequestRunningState(false);
         lastModeWasExam = false;
         activeThreadId = null;
         activeTurns.clear();
         clearStealthPrompt();
-        threadStatusView.setText("Thread Baru");
+        threadStatusView.setText("Baru");
+        usageStatusView.setText(geminiClient.getLastUsageStatus());
     }
 
     private void clearStealthPrompt() {
         geminiClient.cancelActiveRequest();
-        isRequestRunning = false;
+        setRequestRunningState(false);
         aiPromptBuffer.setLength(0);
         lastScannedScreenText = "";
         aiOutputBuffer.setLength(0);
         promptPreview.setText("");
+        promptPreview.setHint("Ketik prompt, Scan Soal, atau Scan Gambar...");
         outputView.setText("");
         outputView.setVisibility(View.GONE);
-        bottomActionRow.setVisibility(View.GONE);
+        bottomActionScroll.setVisibility(View.GONE);
         rootContainer.requestLayout();
     }
 
@@ -331,7 +444,7 @@ public class AiStealthController {
         isHistoryOpen = false;
         isHistorySearchMode = false;
         historyPanel.setVisibility(View.GONE);
-        historyToggleBtn.setText("Histori");
+        refreshHistoryToggleLabel();
         updateUsageBanner();
         drawer.setVisibility(View.VISIBLE);
         keyboardView.setVisibility(View.VISIBLE);
@@ -340,20 +453,20 @@ public class AiStealthController {
 
     public void hideStealth(boolean wipeBuffers) {
         geminiClient.cancelActiveRequest();
-        isRequestRunning = false;
+        setRequestRunningState(false);
         isUnlocked = false;
         isHistoryOpen = false;
         isHistorySearchMode = false;
         wipeConfirmArmed = false;
         historyPanel.setVisibility(View.GONE);
-        historyToggleBtn.setText("Histori");
+        refreshHistoryToggleLabel();
         drawer.setVisibility(View.GONE);
         keyboardView.setVisibility(View.VISIBLE);
         if (wipeBuffers) {
             activeThreadId = null;
             activeTurns.clear();
             lastModeWasExam = false;
-            threadStatusView.setText("Thread Baru");
+            threadStatusView.setText("Baru");
             clearStealthPrompt();
         }
         rootContainer.requestLayout();
@@ -363,12 +476,12 @@ public class AiStealthController {
         isHistoryOpen = !isHistoryOpen;
         if (isHistoryOpen) {
             historyPanel.setVisibility(View.VISIBLE);
-            historyToggleBtn.setText("Tutup Histori");
+            refreshHistoryToggleLabel();
             refreshHistoryList();
         } else {
             setHistorySearchMode(false);
             historyPanel.setVisibility(View.GONE);
-            historyToggleBtn.setText("Histori");
+            refreshHistoryToggleLabel();
         }
         rootContainer.requestLayout();
     }
@@ -400,7 +513,8 @@ public class AiStealthController {
         historyStore.clearAll();
         activeThreadId = null;
         activeTurns.clear();
-        threadStatusView.setText("Thread Baru");
+        threadStatusView.setText("Baru");
+        refreshHistoryToggleLabel();
         refreshHistoryList();
     }
 
@@ -427,12 +541,13 @@ public class AiStealthController {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackground(makeRoundedDrawable("#172033", "#263449", 8, 1, ctx));
+            row.setBackground(makeRoundedDrawable("#151F34", "#263449", 8, 1, ctx));
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
             rLp.bottomMargin = dp(ctx, 5);
             row.setLayoutParams(rLp);
             int rPad = dp(ctx, 7);
             row.setPadding(rPad, rPad, rPad, rPad);
+            row.setOnClickListener(v -> openHistoryEntry(entry));
 
             LinearLayout metaCol = new LinearLayout(ctx);
             metaCol.setOrientation(LinearLayout.VERTICAL);
@@ -445,10 +560,7 @@ public class AiStealthController {
             titleView.setSingleLine(true);
 
             TextView subView = new TextView(ctx);
-            String kindLabel;
-            if ("scan".equals(entry.action)) kindLabel = "Scan";
-            else if ("vision".equals(entry.action)) kindLabel = "Gambar";
-            else kindLabel = entry.action.toUpperCase(Locale.ROOT);
+            String kindLabel = resolveActionBadge(entry.action);
             subView.setText(kindLabel + " · " + entry.messages.size() + " pesan · " + entry.formattedTime());
             subView.setTextColor(Color.parseColor("#94A3B8"));
             subView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
@@ -466,8 +578,9 @@ public class AiStealthController {
                 if (entry.id.equals(activeThreadId)) {
                     activeThreadId = null;
                     activeTurns.clear();
-                    threadStatusView.setText("Thread Baru");
+                    threadStatusView.setText("Baru");
                 }
+                refreshHistoryToggleLabel();
                 refreshHistoryList();
             });
 
@@ -476,6 +589,17 @@ public class AiStealthController {
             row.addView(delBtn);
             historyListContainer.addView(row);
         }
+    }
+
+    private String resolveActionBadge(String action) {
+        if ("scan".equals(action)) return "SCAN SOAL";
+        if ("vision".equals(action)) return "SCAN GAMBAR";
+        if ("reverify".equals(action)) return "CEK ULANG";
+        if ("summarize".equals(action)) return "RINGKAS";
+        if ("translate_id".equals(action)) return "ID";
+        if ("translate_en".equals(action)) return "EN";
+        if ("explain".equals(action)) return "JELASKAN";
+        return action == null ? "CHAT" : action.toUpperCase(Locale.ROOT);
     }
 
     private void openHistoryEntry(AiHistoryStore.HistoryEntry entry) {
@@ -499,13 +623,13 @@ public class AiStealthController {
         }
         outputView.setVisibility(View.VISIBLE);
         outputView.setText(display.toString());
-        bottomActionRow.setVisibility(aiOutputBuffer.length() > 0 ? View.VISIBLE : View.GONE);
-        threadStatusView.setText("Thread (" + entry.messages.size() + " pesan)");
+        bottomActionScroll.setVisibility(aiOutputBuffer.length() > 0 ? View.VISIBLE : View.GONE);
+        threadStatusView.setText("Chat " + entry.messages.size());
 
         setHistorySearchMode(false);
         isHistoryOpen = false;
         historyPanel.setVisibility(View.GONE);
-        historyToggleBtn.setText("Histori");
+        refreshHistoryToggleLabel();
         rootContainer.requestLayout();
     }
 
@@ -610,16 +734,21 @@ public class AiStealthController {
         rootContainer.requestLayout();
     }
 
-    private void insertOutputToEditor() {
+    private void insertOutputToEditor(boolean coreOnly) {
         if (aiOutputBuffer.length() == 0) return;
-        String textToInsert = aiOutputBuffer.toString();
+        String raw = aiOutputBuffer.toString();
+        String textToInsert = coreOnly ? GeminiImeClient.extractFinalAnswerOnly(raw) : raw;
+        if (textToInsert.isEmpty()) textToInsert = raw;
+
         InputConnection ic = ime.getCurrentInputConnection();
         if (ic != null) {
             ic.beginBatchEdit();
             ic.commitText(textToInsert, 1);
             ic.endBatchEdit();
-            insertBtn.setText("Tersisip!");
-            uiHandler.postDelayed(() -> insertBtn.setText("Sisipkan"), 1200);
+            Button targetBtn = coreOnly ? insertCoreBtn : insertAllBtn;
+            String origLabel = coreOnly ? "Sisip Inti" : "Sisip Semua";
+            targetBtn.setText("Tersisip!");
+            uiHandler.postDelayed(() -> targetBtn.setText(origLabel), 1200);
         } else {
             ClipboardManager cm = (ClipboardManager) ime.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
@@ -643,7 +772,7 @@ public class AiStealthController {
         if (raw == null) return "";
         String[] lines = raw.split("\\r?\\n");
         StringBuilder sb = new StringBuilder();
-        java.util.Set<String> seenNonStructured = new java.util.HashSet<>();
+        Set<String> seenNonStructured = new HashSet<>();
         String prevLine = "";
         for (String line : lines) {
             String t = line.trim();
@@ -681,14 +810,7 @@ public class AiStealthController {
     private void scanScreenAndSolve() {
         if (isRequestRunning) return;
         if (!ScreenReaderService.isConnected()) {
-            outputView.setVisibility(View.VISIBLE);
-            outputView.setText("Aktifkan 'Simple Keyboard Screen Scanner' di Pengaturan > Aksesibilitas HP dulu.");
-            rootContainer.requestLayout();
-            try {
-                Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ime.startActivity(i);
-            } catch (Exception ignored) {}
+            promptAccessibilitySetup();
             return;
         }
 
@@ -708,18 +830,11 @@ public class AiStealthController {
     private void scanScreenImageAndSolve() {
         if (isRequestRunning) return;
         if (!ScreenReaderService.isConnected()) {
-            outputView.setVisibility(View.VISIBLE);
-            outputView.setText("Aktifkan 'Simple Keyboard Screen Scanner' di Pengaturan > Aksesibilitas HP dulu.");
-            rootContainer.requestLayout();
-            try {
-                Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ime.startActivity(i);
-            } catch (Exception ignored) {}
+            promptAccessibilitySetup();
             return;
         }
 
-        isRequestRunning = true;
+        setRequestRunningState(true);
         lastModeWasExam = true;
         activeThreadId = null;
         activeTurns.clear();
@@ -728,20 +843,19 @@ public class AiStealthController {
             promptPreview.setHint("[Scan Gambar Halaman]");
         }
 
-        // Collapse expanded answer/history briefly so maximum page area is visible before capture
         if (isHistoryOpen) {
             setHistorySearchMode(false);
             isHistoryOpen = false;
             historyPanel.setVisibility(View.GONE);
-            historyToggleBtn.setText("Histori");
+            refreshHistoryToggleLabel();
         }
         outputView.setVisibility(View.GONE);
-        bottomActionRow.setVisibility(View.GONE);
+        bottomActionScroll.setVisibility(View.GONE);
         rootContainer.requestLayout();
 
         uiHandler.postDelayed(() -> {
-            if (!isUnlocked) {
-                isRequestRunning = false;
+            if (!isUnlocked || !isRequestRunning) {
+                setRequestRunningState(false);
                 return;
             }
             final int cropBottomPx = rootContainer.getHeight();
@@ -756,8 +870,8 @@ public class AiStealthController {
             ScreenReaderService.captureScreenImage(cropBottomPx, new ScreenReaderService.ScreenImageCallback() {
                 @Override
                 public void onImageCaptured(byte[] jpegBytes) {
-                    if (!isUnlocked) {
-                        isRequestRunning = false;
+                    if (!isUnlocked || !isRequestRunning) {
+                        setRequestRunningState(false);
                         return;
                     }
                     solveCapturedScreenImage(jpegBytes, trimmedHint);
@@ -765,7 +879,7 @@ public class AiStealthController {
 
                 @Override
                 public void onError(String message) {
-                    isRequestRunning = false;
+                    setRequestRunningState(false);
                     updateUsageBanner();
                     outputView.setVisibility(View.VISIBLE);
                     outputView.setText(message);
@@ -773,6 +887,17 @@ public class AiStealthController {
                 }
             });
         }, 70);
+    }
+
+    private void promptAccessibilitySetup() {
+        outputView.setVisibility(View.VISIBLE);
+        outputView.setText("Aktifkan 'Simple Keyboard Screen Scanner' di Pengaturan > Aksesibilitas HP dulu.");
+        rootContainer.requestLayout();
+        try {
+            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ime.startActivity(i);
+        } catch (Exception ignored) {}
     }
 
     private void solveCapturedScreenImage(byte[] jpegBytes, String screenTextHint) {
@@ -789,7 +914,7 @@ public class AiStealthController {
         outputView.setText("Menganalisis gambar soal...");
         rootContainer.requestLayout();
 
-        geminiClient.solveImageWithVision(jpegBytes, screenTextHint, formatRules, extraNote, new GeminiImeClient.StreamCallback() {
+        geminiClient.solveImageWithVision(jpegBytes, screenTextHint, formatRules, extraNote, isAccurateMode, new GeminiImeClient.StreamCallback() {
             @Override
             public void onReset() {
                 aiOutputBuffer.setLength(0);
@@ -807,7 +932,7 @@ public class AiStealthController {
 
             @Override
             public void onComplete(String fullText) {
-                isRequestRunning = false;
+                setRequestRunningState(false);
                 updateUsageBanner();
                 String cleaned = cleanAiAnswer(fullText);
                 String aligned = detectedNums.isEmpty() ? cleaned : alignAnswerNumbersWithQuestions(cleaned, detectedNums);
@@ -819,7 +944,7 @@ public class AiStealthController {
                     return;
                 }
                 outputView.setText(finalAnswer);
-                bottomActionRow.setVisibility(View.VISIBLE);
+                bottomActionScroll.setVisibility(View.VISIBLE);
                 String summary = extraNote.isEmpty() ? "[Scan Gambar Halaman]" : "[Scan Gambar] " + extraNote;
                 saveTurnToHistory("vision", summary, screenTextHint, summary, finalAnswer);
                 rootContainer.requestLayout();
@@ -827,7 +952,7 @@ public class AiStealthController {
 
             @Override
             public void onError(String msg) {
-                isRequestRunning = false;
+                setRequestRunningState(false);
                 updateUsageBanner();
                 outputView.setText("Error: " + msg);
                 rootContainer.requestLayout();
@@ -848,16 +973,16 @@ public class AiStealthController {
             return;
         }
 
-        isRequestRunning = true;
+        setRequestRunningState(true);
         final String previousDraft = aiOutputBuffer.toString();
         aiOutputBuffer.setLength(0);
         outputView.setVisibility(View.VISIBLE);
         outputView.setText("Memeriksa ulang jawaban...");
-        bottomActionRow.setVisibility(View.GONE);
+        bottomActionScroll.setVisibility(View.GONE);
         rootContainer.requestLayout();
 
         final String finalCtx = contextSource;
-        geminiClient.reverifyAnswer(finalCtx, previousDraft, lastModeWasExam, new GeminiImeClient.StreamCallback() {
+        geminiClient.reverifyAnswer(finalCtx, previousDraft, lastModeWasExam, isAccurateMode, new GeminiImeClient.StreamCallback() {
             @Override
             public void onReset() {
                 aiOutputBuffer.setLength(0);
@@ -872,13 +997,13 @@ public class AiStealthController {
 
             @Override
             public void onComplete(String fullText) {
-                isRequestRunning = false;
+                setRequestRunningState(false);
                 updateUsageBanner();
                 String finalOut = GeminiImeClient.cleanReadableOutput(fullText);
                 aiOutputBuffer.setLength(0);
                 aiOutputBuffer.append(finalOut);
                 outputView.setText(finalOut);
-                bottomActionRow.setVisibility(finalOut.isEmpty() ? View.GONE : View.VISIBLE);
+                bottomActionScroll.setVisibility(finalOut.isEmpty() ? View.GONE : View.VISIBLE);
                 if (!finalOut.isEmpty()) {
                     saveTurnToHistory("reverify", "[Cek Ulang]", lastScannedScreenText, "[Cek Ulang]", finalOut);
                 }
@@ -887,9 +1012,57 @@ public class AiStealthController {
 
             @Override
             public void onError(String msg) {
-                isRequestRunning = false;
+                setRequestRunningState(false);
                 updateUsageBanner();
                 outputView.setText("Error: " + msg);
+                rootContainer.requestLayout();
+            }
+        });
+    }
+
+    private void compressCurrentOutput() {
+        if (isRequestRunning || aiOutputBuffer.length() == 0) return;
+        final String currentAnswer = aiOutputBuffer.toString();
+        setRequestRunningState(true);
+        aiOutputBuffer.setLength(0);
+        outputView.setVisibility(View.VISIBLE);
+        outputView.setText("Meringkas jawaban...");
+        bottomActionScroll.setVisibility(View.GONE);
+        rootContainer.requestLayout();
+
+        geminiClient.streamConversation(null, "", currentAnswer, "", "compress_answer", isAccurateMode, new GeminiImeClient.StreamCallback() {
+            @Override
+            public void onReset() {
+                aiOutputBuffer.setLength(0);
+            }
+
+            @Override
+            public void onToken(String chunk) {
+                if (aiOutputBuffer.length() == 0) outputView.setText("");
+                aiOutputBuffer.append(chunk);
+                outputView.setText(GeminiImeClient.cleanReadableOutput(aiOutputBuffer.toString()));
+            }
+
+            @Override
+            public void onComplete(String fullText) {
+                setRequestRunningState(false);
+                updateUsageBanner();
+                String finalOut = GeminiImeClient.cleanReadableOutput(fullText);
+                aiOutputBuffer.setLength(0);
+                aiOutputBuffer.append(finalOut);
+                outputView.setText(finalOut);
+                bottomActionScroll.setVisibility(finalOut.isEmpty() ? View.GONE : View.VISIBLE);
+                rootContainer.requestLayout();
+            }
+
+            @Override
+            public void onError(String msg) {
+                setRequestRunningState(false);
+                updateUsageBanner();
+                aiOutputBuffer.setLength(0);
+                aiOutputBuffer.append(currentAnswer);
+                outputView.setText("Error: " + msg);
+                bottomActionScroll.setVisibility(View.VISIBLE);
                 rootContainer.requestLayout();
             }
         });
@@ -1038,7 +1211,7 @@ public class AiStealthController {
     private String formatQuestionMap(List<QuestionMeta> metas) {
         List<String> parts = new ArrayList<>();
         for (QuestionMeta m : metas) parts.add(m.number + " -> " + m.format);
-        return String.join(", ", parts);
+        return joinStrings(", ", parts);
     }
 
     private String buildAvailableOptionsLock(List<QuestionMeta> metas) {
@@ -1053,7 +1226,7 @@ public class AiStealthController {
                 sb.append('\n');
             } else if (!m.pool.isEmpty()) {
                 sb.append("- Soal ").append(m.number).append(" [").append(m.format).append("]: Opsi pasangan=[")
-                  .append(String.join(" | ", m.pool)).append("]\n");
+                        .append(joinStrings(" | ", m.pool)).append("]\n");
             }
         }
         if (sb.length() == 0) return "";
@@ -1242,7 +1415,7 @@ public class AiStealthController {
         for (int t = splitIdx; t < lines.length; t++) {
             outLines.add(lines[t]);
         }
-        return String.join("\n", outLines);
+        return joinStrings("\n", outLines);
     }
 
     private String buildExamFormatRules(List<String> detectedNums, String formatMap, String optionLock) {
@@ -1250,7 +1423,7 @@ public class AiStealthController {
         if (!formatMap.isEmpty()) {
             numberLockRule = "- PETA FORMAT SOAL TERDETEKSI: " + formatMap + ". Wajib jawab SEMUA nomor tersebut secara berurutan!\n";
         } else if (!detectedNums.isEmpty()) {
-            numberLockRule = "- NOMOR SOAL DI HALAMAN INI: " + String.join(", ", detectedNums) + ". Jawab SEMUA nomor soal tersebut secara berurutan!\n";
+            numberLockRule = "- NOMOR SOAL DI HALAMAN INI: " + joinStrings(", ", detectedNums) + ". Jawab SEMUA nomor soal tersebut secara berurutan!\n";
         } else {
             numberLockRule = "- WAJIB gunakan nomor soal asli yang tertulis di depan setiap soal.\n";
         }
@@ -1272,7 +1445,7 @@ public class AiStealthController {
     }
 
     private void startProgressiveVerifiedSolve(String rawScreenText, String statusLabel, boolean isCrossVerify) {
-        isRequestRunning = true;
+        setRequestRunningState(true);
         lastModeWasExam = true;
         final String previousDraft = aiOutputBuffer.toString();
         aiOutputBuffer.setLength(0);
@@ -1291,8 +1464,8 @@ public class AiStealthController {
                 ? "Memeriksa ulang jawaban..."
                 : (detectedNums.isEmpty()
                     ? "Memindai 1 halaman penuh..."
-                    : "Memindai " + detectedNums.size() + " soal (" + String.join(", ", detectedNums) + ")..."));
-        bottomActionRow.setVisibility(View.GONE);
+                    : "Memindai " + detectedNums.size() + " soal (" + joinStrings(", ", detectedNums) + ")..."));
+        bottomActionScroll.setVisibility(View.GONE);
         rootContainer.requestLayout();
 
         String extraNote = aiPromptBuffer.length() > 0 ? ("\nKeterangan Tambahan:\n" + aiPromptBuffer.toString() + "\n") : "";
@@ -1320,7 +1493,7 @@ public class AiStealthController {
 
             @Override
             public void onComplete(String fullText) {
-                isRequestRunning = false;
+                setRequestRunningState(false);
                 updateUsageBanner();
                 String aligned = alignAnswerNumbersWithQuestions(cleanAiAnswer(fullText), detectedNums);
                 String finalAnswer = reconcileAnswersWithOptions(aligned, detectedMetas);
@@ -1331,18 +1504,18 @@ public class AiStealthController {
                     return;
                 }
                 outputView.setText(finalAnswer);
-                bottomActionRow.setVisibility(View.VISIBLE);
+                bottomActionScroll.setVisibility(View.VISIBLE);
 
                 String userSummary = isCrossVerify
                         ? "[Cek Ulang]"
-                        : (aiPromptBuffer.length() > 0 ? aiPromptBuffer.toString().trim() : "[Scan Soal: " + (detectedNums.isEmpty() ? "1 Halaman" : String.join(", ", detectedNums)) + "]");
+                        : (aiPromptBuffer.length() > 0 ? aiPromptBuffer.toString().trim() : "[Scan Soal: " + (detectedNums.isEmpty() ? "1 Halaman" : joinStrings(", ", detectedNums)) + "]");
                 saveTurnToHistory(isCrossVerify ? "reverify" : "scan", userSummary, trimmedScreen, userSummary, finalAnswer);
                 rootContainer.requestLayout();
             }
 
             @Override
             public void onError(String msg) {
-                isRequestRunning = false;
+                setRequestRunningState(false);
                 updateUsageBanner();
                 outputView.setText("Error: " + msg);
                 rootContainer.requestLayout();
@@ -1350,9 +1523,9 @@ public class AiStealthController {
         };
 
         if (isCrossVerify && !previousDraft.isEmpty()) {
-            geminiClient.reverifyAnswer(trimmedScreen, previousDraft, true, cb);
+            geminiClient.reverifyAnswer(trimmedScreen, previousDraft, true, isAccurateMode, cb);
         } else {
-            geminiClient.solveWithProgressiveVerification(fullPrompt, formatRules, cb);
+            geminiClient.solveWithProgressiveVerification(fullPrompt, formatRules, isAccurateMode, cb);
         }
     }
 
@@ -1370,7 +1543,8 @@ public class AiStealthController {
         for (AiHistoryStore.ChatMessage msg : saved.messages) {
             activeTurns.add(new GeminiImeClient.ChatTurn(msg.role, msg.text));
         }
-        threadStatusView.setText("Thread (" + saved.messages.size() + " pesan)");
+        threadStatusView.setText("Chat " + saved.messages.size());
+        refreshHistoryToggleLabel();
         if (isHistoryOpen) {
             refreshHistoryList();
         }
@@ -1447,6 +1621,14 @@ public class AiStealthController {
         return sb.length() > 0 ? sb.toString().trim() : cleaned;
     }
 
+    private boolean supportsScreenAutoFallback(String action) {
+        return "summarize".equals(action)
+                || "translate_id".equals(action)
+                || "translate_en".equals(action)
+                || "reply".equals(action)
+                || "explain".equals(action);
+    }
+
     private void runNormalAction(String action) {
         if (isRequestRunning) return;
         String editorText = readHostEditorText();
@@ -1456,23 +1638,37 @@ public class AiStealthController {
             startProgressiveVerifiedSolve(lastScannedScreenText, "[Scan Layar]", false);
             return;
         }
-        if (combinedPrompt.isEmpty() && editorText.isEmpty()) {
+
+        // Smart 1-tap fallback to screen context for summarize/translate/reply/explain when no prompt & editor text
+        if (combinedPrompt.isEmpty() && editorText.trim().isEmpty() && supportsScreenAutoFallback(action)) {
+            if (lastScannedScreenText.isEmpty() && ScreenReaderService.isConnected()) {
+                String captured = cleanCapturedScreenText(ScreenReaderService.captureScreenText());
+                if (!captured.isEmpty()) {
+                    lastScannedScreenText = captured.length() > 14000 ? captured.substring(0, 14000) : captured;
+                }
+            }
+            if (!lastScannedScreenText.isEmpty()) {
+                combinedPrompt = "Proses konten layar berikut sesuai instruksi sistem.";
+            }
+        }
+
+        if (combinedPrompt.isEmpty() && editorText.trim().isEmpty()) {
             outputView.setVisibility(View.VISIBLE);
-            outputView.setText("Ketik prompt terlebih dahulu.");
+            outputView.setText("Ketik prompt, pilih teks, atau tekan Scan Soal / Scan Gambar.");
             rootContainer.requestLayout();
             return;
         }
 
         lastModeWasExam = false;
         aiOutputBuffer.setLength(0);
-        isRequestRunning = true;
+        setRequestRunningState(true);
         outputView.setVisibility(View.VISIBLE);
-        outputView.setText("Mencari jawaban...");
-        bottomActionRow.setVisibility(View.GONE);
+        outputView.setText("Memproses...");
+        bottomActionScroll.setVisibility(View.GONE);
         rootContainer.requestLayout();
 
         final String userLabel = !combinedPrompt.isEmpty() ? combinedPrompt : editorText;
-        geminiClient.streamConversation(activeTurns, lastScannedScreenText, combinedPrompt, editorText, action, new GeminiImeClient.StreamCallback() {
+        geminiClient.streamConversation(activeTurns, lastScannedScreenText, combinedPrompt, editorText, action, isAccurateMode, new GeminiImeClient.StreamCallback() {
             @Override
             public void onReset() {
                 aiOutputBuffer.setLength(0);
@@ -1488,13 +1684,13 @@ public class AiStealthController {
 
             @Override
             public void onComplete(String fullText) {
-                isRequestRunning = false;
+                setRequestRunningState(false);
                 updateUsageBanner();
                 String finalOut = GeminiImeClient.cleanReadableOutput(fullText);
                 aiOutputBuffer.setLength(0);
                 aiOutputBuffer.append(finalOut);
                 outputView.setText(finalOut);
-                bottomActionRow.setVisibility(finalOut.isEmpty() ? View.GONE : View.VISIBLE);
+                bottomActionScroll.setVisibility(finalOut.isEmpty() ? View.GONE : View.VISIBLE);
                 if (!finalOut.isEmpty()) {
                     aiPromptBuffer.setLength(0);
                     syncPromptPreview();
@@ -1505,7 +1701,7 @@ public class AiStealthController {
 
             @Override
             public void onError(String msg) {
-                isRequestRunning = false;
+                setRequestRunningState(false);
                 updateUsageBanner();
                 outputView.setText("Error: " + msg);
                 rootContainer.requestLayout();
@@ -1520,8 +1716,26 @@ public class AiStealthController {
         return et != null && et.text != null ? et.text.toString() : "";
     }
 
-    private void addActionButton(Context ctx, LinearLayout parent, String label, String action) {
-        Button btn = makeSmallButton(ctx, label, "#131C31", "#263449", false);
+    private String joinStrings(String delimiter, List<String> items) {
+        if (items == null || items.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(delimiter);
+            sb.append(items.get(i));
+        }
+        return sb.toString();
+    }
+
+    private void addStyledActionButton(
+            Context ctx,
+            LinearLayout parent,
+            String label,
+            String action,
+            String hexBg,
+            String hexStroke,
+            boolean bold
+    ) {
+        Button btn = makeSmallButton(ctx, label, hexBg, hexStroke, bold);
         btn.setOnClickListener(v -> runNormalAction(action));
         parent.addView(btn);
     }
@@ -1550,13 +1764,17 @@ public class AiStealthController {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(Color.parseColor(hexBg));
         gd.setCornerRadius(dp(ctx, radiusDp));
-        gd.setStroke(dp(ctx, strokeDp), Color.parseColor(hexStroke));
+        if (strokeDp > 0) {
+            gd.setStroke(dp(ctx, strokeDp), Color.parseColor(hexStroke));
+        }
         return gd;
     }
 
-    private GradientDrawable makeTopBorderBox(String hexBg, String hexStroke) {
+    private GradientDrawable makeTopSheetDrawable(String hexBg, String hexStroke, int topRadiusDp, Context ctx) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(Color.parseColor(hexBg));
+        float r = dp(ctx, topRadiusDp);
+        gd.setCornerRadii(new float[]{r, r, r, r, 0f, 0f, 0f, 0f});
         gd.setStroke(2, Color.parseColor(hexStroke));
         return gd;
     }
