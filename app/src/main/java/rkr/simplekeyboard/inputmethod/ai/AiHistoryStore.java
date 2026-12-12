@@ -16,6 +16,7 @@ import java.util.Locale;
 public class AiHistoryStore {
     private static final String PREFS_NAME = "stealth_ai_history_v1";
     private static final String KEY_THREADS = "threads_json";
+    private static final String KEY_ACCURATE_MODE = "ai_accurate_mode";
     private static final int MAX_THREADS = 50;
     private static final int MAX_MESSAGES_PER_THREAD = 16;
     private static final int MAX_SCREEN_CONTEXT_CHARS = 16000;
@@ -68,6 +69,18 @@ public class AiHistoryStore {
 
     public AiHistoryStore(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public synchronized boolean isAccurateMode() {
+        return prefs.getBoolean(KEY_ACCURATE_MODE, false);
+    }
+
+    public synchronized void setAccurateMode(boolean accurate) {
+        prefs.edit().putBoolean(KEY_ACCURATE_MODE, accurate).apply();
+    }
+
+    public synchronized int getThreadCount() {
+        return loadAllInternal().size();
     }
 
     public synchronized List<HistoryEntry> listEntries(String manualFilter) {
@@ -180,6 +193,7 @@ public class AiHistoryStore {
     private boolean matchesQuery(HistoryEntry entry, String q) {
         if (entry.title.toLowerCase(Locale.ROOT).contains(q)) return true;
         if (entry.searchQuery.toLowerCase(Locale.ROOT).contains(q)) return true;
+        if (entry.action.toLowerCase(Locale.ROOT).contains(q)) return true;
         if (entry.screenContext.toLowerCase(Locale.ROOT).contains(q)) return true;
         for (ChatMessage msg : entry.messages) {
             if (msg.text.toLowerCase(Locale.ROOT).contains(q)) return true;
@@ -190,7 +204,12 @@ public class AiHistoryStore {
     private String summarizeTitle(String raw, String action) {
         String clean = safeStr(raw).replaceAll("\\s+", " ").trim();
         if (clean.isEmpty()) {
-            return "scan".equals(action) ? "Scan Soal Halaman" : "Percakapan AI";
+            if ("scan".equals(action)) return "Scan Soal Halaman";
+            if ("vision".equals(action)) return "Scan Gambar Halaman";
+            if ("summarize".equals(action)) return "Ringkasan Layar";
+            if ("translate_id".equals(action)) return "Terjemahan Indonesia";
+            if ("translate_en".equals(action)) return "Terjemahan English";
+            return "Percakapan AI";
         }
         return clean.length() > 46 ? clean.substring(0, 46) + "…" : clean;
     }
